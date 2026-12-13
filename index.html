@@ -126,6 +126,9 @@ input[type=range]{flex:1}
   <div class="note">Play the song, then tap the big button on every beat you hear (count 1-2-3-4) until it fills up. You can also hit any drum pad on the beat.</div>
   <button id="tapPad" class="primary" style="width:100%;padding:34px 0;font-size:20px;margin:8px 0">Tap on the beat</button>
   <div class="note" id="tapMsg">0 / 8 taps</div>
+  <h3>Off by whole bars?</h3>
+  <div class="note">When you hear one of these parts <b>start</b>, tap its name right then. The chart jumps to line up, then use the beat taps above to fine-tune.</div>
+  <div class="list" id="secList"></div>
   <h3>Or move it by hand</h3>
   <div class="note">If the chart's sections or notes come <b>before</b> you hear them, move notes <b>later</b> (+). If they come after, move them earlier (−).</div>
   <div class="field" style="justify-content:center"><button data-o="-1000">−1 s</button><button data-o="-100">−100</button><button data-o="-10">−10</button><b id="offV2" style="min-width:80px;text-align:center"></b><button data-o="10">+10</button><button data-o="100">+100</button><button data-o="1000">+1 s</button></div>
@@ -406,11 +409,14 @@ function memRange(bytes){ return async (s, e) => bytes.subarray(s, e); }
 // ---------- loading a chart into the game ----------
 function loadChartData(cd, info){
   const parsed = parseChartBytes(cd.bytes, cd.format, cd.mods);
-  const built = buildFromParsed(parsed, cd.delay);
+  const fileDelay = (parsed.metadata && Number(parsed.metadata.delay)) || 0;
+  const built = buildFromParsed(parsed, cd.delay ? cd.delay : fileDelay);
   G.notes = built.notes; G.beats = built.beats; G.sections = built.sections || []; G.first = 0;
   G.chart = Object.assign({diff: built.track}, info || {});
   resetScore();
-  setChip('chipChart', G.chart.label ? 'Chart ✓' : 'Chart ✓', 'on');
+  const lenOff = currentTrack && G.chart.len && !demoClock.running ? Math.abs(G.chart.len - currentTrack.duration) : 0;
+  if(lenOff > 4000) setChip('chipChart', 'Chart ✓ (different length: may be another version)', 'warn');
+  else setChip('chipChart', 'Chart ✓', 'on');
   showCard(null);
   return built;
 }
@@ -496,7 +502,7 @@ async function onTrackChange(track){
     try {
       const cd = await loadEncoreChart(r.c);
       if(my !== lookupToken) return;
-      const info = {label: r.c.name + ' — ' + r.c.artist, charter: r.c.charter||'', md5:r.c.md5};
+      const info = {label: r.c.name + ' — ' + r.c.artist, charter: r.c.charter||'', md5:r.c.md5, len: r.c.song_length||0};
       loadChartData(cd, info);
       idb.set(G.songKey, Object.assign({}, cd, {info}));
       return;
@@ -853,7 +859,22 @@ function updatePos(t){
   timeEl.textContent = (clk === null ? '' : 'Song ' + fmtLen(Math.max(0, clk))) + (next ? ' · ' + next.name + ' in ' + Math.max(0, Math.ceil((next.time - t)/1000)) + 's' : '');
 }
 let taps = [];
-function openSync(){ taps = []; document.getElementById('tapMsg').textContent = G.beats.length ? '0 / 8 taps' : 'Load a chart first'; showOffset(); document.getElementById('dlgSync').showModal(); }
+function renderSecList(){
+  const el = document.getElementById('secList'); if(!el) return;
+  const secs = G.sections || [];
+  if(!secs.length){ el.innerHTML = '<div class="note">This chart has no named sections. Use the ±1 s buttons below.</div>'; return; }
+  const t = chartTimeAt(performance.now());
+  el.innerHTML = secs.map((s,i) => `<button data-sec="${i}" style="display:inline-block;width:auto;margin:3px">${esc(s.name)} <small>${fmtLen(s.time)}</small></button>`).join('');
+}
+function sectionNow(i){
+  const s = G.sections[i]; const clk = activeClock().at(performance.now());
+  if(!s || clk === null) return;
+  const want = Math.round(clk - settings.gsync - s.time);
+  bumpOffset(want - G.songOffset); G.deltas = []; hideSyncFix();
+  document.getElementById('tapMsg').textContent = 'Lined up “' + s.name + '” with now. Next, tap 8 beats to fine-tune.';
+}
+document.getElementById('secList').addEventListener('pointerdown', e => { const b = e.target.closest('[data-sec]'); if(b){ e.preventDefault(); sectionNow(+b.dataset.sec); } });
+function openSync(){ renderSecList(); taps = []; document.getElementById('tapMsg').textContent = G.beats.length ? '0 / 8 taps' : 'Load a chart first'; showOffset(); document.getElementById('dlgSync').showModal(); }
 function syncTap(ts){
   const t = chartTimeAt(ts);
   if(t === null || !G.beats.length) { document.getElementById('tapMsg').textContent = 'Start the song first'; return; }
