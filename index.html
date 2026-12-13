@@ -147,6 +147,7 @@ input[type=range]{flex:1}
   <div class="field"><label>Count-in</label><select id="countin"><option value="4">4 clicks</option><option value="8">8 clicks (2 bars)</option><option value="0">None</option></select></div>
   <div class="field"><label>Global sync</label><input type="range" id="gsync" min="-500" max="500" step="10"><span id="gsyncV"></span></div>
   <div class="field"><label>Input delay</label><input type="range" id="lat" min="-100" max="200" step="5"><span id="latV"></span></div>
+  <div class="field"><label>Auto-sync new songs</label><select id="autoSyncOpt"><option value="1">On: listen with the mic the first time</option><option value="0">Off</option></select></div>
   <div class="field"><label>Sync readout</label><select id="dbg"><option value="0">Off</option><option value="1">On (shows timing numbers at the top)</option></select></div>
   <div class="field"><label>On-screen pads</label><select id="padsOpt"><option value="0">Hidden</option><option value="1">Shown (for testing)</option></select></div>
   <h3>My kit</h3>
@@ -165,6 +166,7 @@ input[type=range]{flex:1}
 <dialog id="dlgSync"><div class="dlg">
   <h3>Sync this song</h3>
   <div class="note">You only do this once per song; it's saved.</div>
+  <div class="field"><button class="primary" id="btnAuto">Auto-sync with mic (20 s)</button></div>
   <h3>1 · Off by whole bars?</h3>
   <div class="note">Press play, and when you hear one of these parts <b>start</b>, tap its name right then.</div>
   <div class="secs" id="secList"></div>
@@ -333,7 +335,7 @@ const idb = (()=>{
     async set(k,v){ try{ const db = await open(); await new Promise((res,rej)=>{ const t = db.transaction('charts','readwrite'); t.objectStore('charts').put(v,k); t.oncomplete=res; t.onerror=()=>rej(t.error); }); }catch(e){} },
   };
 })();
-const DEFAULTS = {clientId:'5795437591f847c094cb6e06126d3776', diff:'expert', speed:1.2, lenient:true, latency:0, gsync:0, pads:false, vol:0.8, countin:4, kit:'strike', kitMaps:{}, laneOrders:{}};
+const DEFAULTS = {clientId:'5795437591f847c094cb6e06126d3776', diff:'expert', speed:1.2, lenient:true, latency:0, gsync:0, pads:false, vol:0.8, countin:4, kit:'strike', kitMaps:{}, laneOrders:{}, autoSync:true};
 const settings = Object.assign({}, DEFAULTS, store.get('settings', {}));
 if(!settings.clientId) settings.clientId = DEFAULTS.clientId;
 delete settings.midiMap;
@@ -666,6 +668,7 @@ async function openSong(track){
     showCard({title:'No drum chart for this one', text: cur.candidates.length ? 'The closest charts look like a different song. You can try one, or just jam along.' : 'Nobody has charted drums for this song yet. You can still jam along with the music.', buttons:[...(cur.candidates.length?[['Pick a chart','charts']]:[]),['Jam without chart','start'],['‹ Songs','back']]});
     return;
   }
+  if(settings.autoSync && !store.get('synced.' + G.songKey, false) && store.get('off2.' + G.songKey, null) === null) return autoSync();
   readyCard();
 }
 function readyCard(){
@@ -1131,6 +1134,121 @@ function openDemo(){
   clock.mode = 'ready'; clock.set(0, performance.now()); updateTransport(); readyCard();
 }
 
+// ================= auto-sync (listens with the mic) =================
+let syncRun = null;
+function lengthGuess(){
+  if(!G.chart || !G.chart.len || !cur.track) return 0;
+  const d = G.chart.len - cur.track.duration;
+  return Math.abs(d) <= 8000 ? -Math.round(d) : 0;   // charter's audio usually has extra silence up front
+}
+async function autoSync(){
+  if(!G.notes.length || !player.p || player.p === demoPlayer || player.p === practicePlayer) return readyCard();
+  const my = cur.token;
+  const run = syncRun = {abort:false};
+  showCard({title:'Syncing this song…', text:'Listening through your mic for about 20 seconds. Keep the music coming out of a speaker so the phone can hear it.', buttons:[['Skip','skipsync']]});
+  let stream = null;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}}); }
+  catch(e){ syncRun = null; return syncDone(null, 'Mic access was blocked, so I used a best guess from the song length.'); }
+  ensureAudio();
+  const src = audioCtx.createMediaStreamSource(stream);
+  const an = audioCtx.createAnalyser(); an.fftSize = 1024; an.smoothingTimeConstant = 0; src.connect(an);
+  const db = new Float32Array(an.frequencyBinCount); let prevMag = null; const frames = [];
+  const firstNote = G.notes.find(n => n.time > 300) ? G.notes.find(n => n.time > 300).time : 0;
+  const listenMs = Math.min(45000, Math.max(20000, firstNote + 18000));
+  clock.mode = 'loading'; updateTransport();
+  try { await player.p.seek(0); await player.p.resume(); } catch(e){}
+  // anchor: wait until Spotify's position is really moving
+  let anchorPos = 0, anchorT = performance.now(), first = null; const w0 = performance.now();
+  while(performance.now() - w0 < 3000){
+    const st = await player.p.getCurrentState().catch(()=>null);
+    if(st && !st.paused){ if(first === null) first = st.position; else if(st.position > first + 15){ anchorPos = st.position; anchorT = performance.now(); break; } }
+    await sleep(15);
+  }
+  const posAt = t => anchorPos + (t - anchorT);
+  await new Promise(resolve => {
+    const iv = setInterval(() => {
+      const t = performance.now();
+      if(run.abort || my !== cur.token || posAt(t) > listenMs){ clearInterval(iv); resolve(); return; }
+      an.getFloatFrequencyData(db);
+      let lowF = 0, highF = 0; const mag = new Float32Array(200);
+      for(let i=1;i<200;i++){ mag[i] = Math.pow(10, db[i]/20); if(prevMag){ const d = mag[i] - prevMag[i]; if(d > 0){ if(i <= 4) lowF += d; else highF += d; } } }
+      prevMag = mag; frames.push([posAt(t), lowF, highF]);
+      const left = Math.max(0, Math.ceil((listenMs - posAt(t))/1000));
+      const p = document.querySelector('#card p'); if(p && left % 1 === 0) p.textContent = `Listening through your mic… ${left}s left. Keep the music coming out of a speaker.`;
+    }, 8);
+  });
+  try { stream.getTracks().forEach(tr => tr.stop()); } catch(e){}
+  try { await player.p.pause(); await player.p.seek(0); } catch(e){}
+  syncRun = null;
+  if(my !== cur.token) return;
+  if(run.abort) return syncDone(null, 'Skipped. Using a best guess from the song length; fix it with Sync if needed.');
+  syncDone(findOffset(frames, listenMs));
+}
+// line the chart's drum hits up with the onsets the mic heard
+// frames: [songPos, fluxLow, fluxHigh]. Kick notes are matched to low-band onsets, everything else to the high band.
+function envelope(frames, idx, N, STEP){
+  const grid = new Float32Array(N);
+  for(const f of frames){ const k = Math.round(f[0] / STEP); if(k >= 0 && k < N && f[idx] > grid[k]) grid[k] = f[idx]; }
+  const env = new Float32Array(N), W = 20; let run = 0;
+  const pre = new Float64Array(N+1); for(let k=0;k<N;k++) pre[k+1] = pre[k] + grid[k];
+  for(let k=0;k<N;k++){ const a = Math.max(0,k-W), b = Math.min(N,k+W+1); env[k] = Math.max(0, grid[k] - (pre[b]-pre[a])/(b-a)); }
+  // spread each onset over ±20 ms so small timing jitter still counts
+  const sm = new Float32Array(N); for(let k=0;k<N;k++){ let m = 0; for(let j=Math.max(0,k-2); j<=Math.min(N-1,k+2); j++) if(env[j] > m) m = env[j]; sm[k] = m; }
+  return sm;
+}
+function corrScore(env, pre, pre2, ks, N){
+  // Pearson correlation between the onset envelope and an impulse train at ks, over the span the train covers
+  const lo = ks[0], hi = ks[ks.length-1];
+  if(lo < 30 || hi > N - 10 || ks.length < 8) return null;
+  const a = Math.max(0, lo - 50), b = Math.min(N, hi + 50), R = b - a, n = ks.length;
+  let s = 0; for(const k of ks) s += env[k];
+  const sumE = pre[b] - pre[a], sumE2 = pre2[b] - pre2[a], meanE = sumE / R;
+  const varE = sumE2 / R - meanE*meanE; if(varE <= 0) return null;
+  const cov = s / R - (n / R) * meanE, varC = (n / R) * (1 - n / R);
+  return cov / Math.sqrt(varE * varC);
+}
+function findOffset(frames, listenMs){
+  const STEP = 10, N = Math.ceil(listenMs / STEP) + 1;
+  const envs = [envelope(frames, 1, N, STEP), envelope(frames, 2, N, STEP)];
+  const pres = envs.map(e => { const p = new Float64Array(N+1), q = new Float64Array(N+1); for(let k=0;k<N;k++){ p[k+1] = p[k] + e[k]; q[k+1] = q[k] + e[k]*e[k]; } return [p, q]; });
+  const kick = G.notes.filter(n => n.voice === 'KK' && n.time < listenMs + 6500).map(n => n.time);
+  const other = G.notes.filter(n => n.voice !== 'KK' && n.time < listenMs + 6500).map(n => n.time);
+  const scores = [];
+  for(let L = -6000; L <= 6000; L += STEP){
+    const kk = [...new Set(kick.map(t => Math.round((t + L) / STEP)).filter(k => k >= 30 && k < N - 10))];
+    const ko = [...new Set(other.map(t => Math.round((t + L) / STEP)).filter(k => k >= 30 && k < N - 10))];
+    const s1 = kk.length >= 6 ? corrScore(envs[0], pres[0][0], pres[0][1], kk, N) : null;
+    const s2 = ko.length >= 8 ? corrScore(envs[1], pres[1][0], pres[1][1], ko, N) : null;
+    if(s1 === null && s2 === null) continue;
+    const v = (s1 === null ? 0 : s1) * 0.45 + (s2 === null ? 0 : s2) * 0.55;
+    scores.push({L, v});
+  }
+  if(scores.length < 50) return null;
+  const sorted = [...scores].sort((a,b) => b.v - a.v), best = sorted[0];
+  const mean = scores.reduce((a,x)=>a+x.v,0)/scores.length, sd = Math.sqrt(scores.reduce((a,x)=>a+(x.v-mean)**2,0)/scores.length) || 1;
+  // repeating grooves give near-identical peaks one beat apart: among near-ties prefer the one closest to the length-based guess
+  const guess = lengthGuess() + settings.gsync;
+  const ties = sorted.filter(x => x.v >= best.v * 0.97);
+  const pick = ties.reduce((a,x) => Math.abs(x.L - guess) < Math.abs(a.L - guess) ? x : a, best);
+  const second = sorted.find(x => Math.abs(x.L - pick.L) > 80);
+  const z = (pick.v - mean) / sd;
+  return {L: pick.L, z, ratio: second ? pick.v / Math.max(1e-6, second.v) : 9, ok: z > 3.5 && pick.v > 0.12};
+}
+function syncDone(res, note){
+  let text, title;
+  if(res && res.ok){
+    setOffset(res.L - settings.gsync); store.set('synced.' + G.songKey, true);
+    title = 'Synced ✓';
+    text = Math.abs(res.L) < 30 ? 'The chart already lined up with this recording.' : `Moved the notes ${(Math.abs(res.L)/1000).toFixed(2)} s ${res.L < 0 ? 'earlier' : 'later'} to match your Spotify version. Saved for next time.`;
+  } else {
+    setOffset(lengthGuess());
+    title = 'Ready (best guess)';
+    text = note || 'I couldn’t hear the song clearly enough, so I used a best guess from the song length. Turn the speaker up and tap Sync → Auto-sync to try again.';
+  }
+  clock.mode = 'ready'; clock.set(0, performance.now()); updateTransport(); rewindTo(-syncOffset());
+  showCard({title, text, buttons:[['▶ Play','start','bigplay primary'],['Re-sync','resync']]});
+}
+
 // ================= practice mode =================
 const P = {on:false, rate: store.get('p.rate', 0.7), loop: store.get('p.loop', true), ladder: store.get('p.ladder', true), a:0, b:Infinity, name:'', timer:null};
 const practicePlayer = {
@@ -1251,6 +1369,8 @@ document.getElementById('card').addEventListener('click', e => {
   if(a === 'charts') openCharts();
   if(a === 'retry' && cur.track) openSong(cur.track);
   if(a === 'dismiss') hideCard();
+  if(a === 'skipsync' && syncRun) syncRun.abort = true;
+  if(a === 'resync'){ store.del('synced.' + G.songKey); autoSync(); }
   if(a === 'useversion' && cur.versionCand) useCandidate(cur.versionCand);
   if(a === 'again'){ hideCard(); startFrom(P.a + syncOffset()); }
   if(a === 'withsong'){ hideCard(); const from = P.a + syncOffset(); stopPractice(); hideCard(); clock.mode = 'paused'; clock.set(from, performance.now()); startFrom(from); }
@@ -1292,6 +1412,7 @@ function openSettings(){
   document.getElementById('vol').value = settings.vol;
   document.getElementById('countin').value = String(settings.countin);
   document.getElementById('dbg').value = settings.debug ? '1' : '0';
+  document.getElementById('autoSyncOpt').value = settings.autoSync ? '1' : '0';
   labels(); renderMap(); document.getElementById('dlgSet').showModal();
 }
 function labels(){
@@ -1329,6 +1450,7 @@ bindSet('lat', 'latency', v => parseInt(v));
 bindSet('gsync', 'gsync', v => parseInt(v));
 bindSet('countin', 'countin', v => parseInt(v));
 bindSet('dbg', 'debug', v => v === '1');
+bindSet('autoSyncOpt', 'autoSync', v => v === '1');
 bindSet('vol', 'vol', parseFloat, () => { if(player.p && player.p !== demoPlayer && clock.mode !== 'loading') player.p.setVolume(settings.vol).catch(()=>{}); });
 bindSet('padsOpt', 'pads', v => v === '1', renderPads);
 document.getElementById('btnSpConnect').onclick = () => sp.login();
@@ -1348,6 +1470,7 @@ document.getElementById('tapPad').addEventListener('pointerdown', e => { e.preve
 document.getElementById('secList').addEventListener('pointerdown', e => { const b = e.target.closest('[data-sec]'); if(b){ e.preventDefault(); sectionNow(+b.dataset.sec); } });
 document.querySelectorAll('#dlgSync [data-o]').forEach(b => b.onclick = () => bumpOffset(parseInt(b.dataset.o)));
 document.getElementById('offReset').onclick = () => setOffset(0);
+document.getElementById('btnAuto').onclick = async () => { document.getElementById('dlgSync').close(); if(clock.mode === 'playing' || clock.mode === 'countin') await pauseSong(); store.del('synced.' + G.songKey); autoSync(); };
 document.getElementById('btnSyncClose').onclick = () => document.getElementById('dlgSync').close();
 document.getElementById('btnCharts').onclick = openCharts;
 document.getElementById('btnChartsClose').onclick = () => document.getElementById('dlgCharts').close();
