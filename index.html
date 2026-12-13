@@ -76,6 +76,7 @@ input[type=range]{flex:1}
     <canvas id="cv"></canvas>
     <div id="hud">
       <div><div class="big" id="score">0</div><div class="sm" id="acc">Accuracy —</div></div>
+      <div id="pos" style="text-align:center;flex:1"><div class="big" id="secName" style="font-size:18px"></div><div class="sm" id="secTime"></div></div>
       <div id="combo"><div class="big" id="comboN">0×</div><div class="sm" id="stats">Perfect 0 · Good 0 · Miss 0</div></div>
     </div>
     <div id="card"></div>
@@ -87,7 +88,7 @@ input[type=range]{flex:1}
     <button id="btnLoad">Load chart</button>
     <button id="btnCharts">Charts</button>
     <div class="off" title="Song sync offset (positive = notes later)">
-      Sync <button id="offM">−</button><span id="offV">0 ms</span><button id="offP">+</button>
+      <button id="btnSync">Fix sync</button> <button id="offM">−</button><span id="offV">0 ms</span><button id="offP">+</button>
     </div>
     <div class="spacer"></div>
     <button id="btnFull" class="ghost">⛶</button>
@@ -118,6 +119,17 @@ input[type=range]{flex:1}
   <div class="field"><button id="btnMapReset">Reset to General MIDI</button></div>
 
   <div class="field" style="margin-top:16px"><div class="spacer"></div><button class="primary" id="btnSetClose">Done</button></div>
+</div></dialog>
+
+<dialog id="dlgSync"><div class="dlg">
+  <h3>Fix sync</h3>
+  <div class="note">Play the song, then tap the big button on every beat you hear (count 1-2-3-4) until it fills up. You can also hit any drum pad on the beat.</div>
+  <button id="tapPad" class="primary" style="width:100%;padding:34px 0;font-size:20px;margin:8px 0">Tap on the beat</button>
+  <div class="note" id="tapMsg">0 / 8 taps</div>
+  <h3>Or move it by hand</h3>
+  <div class="note">If the chart's sections or notes come <b>before</b> you hear them, move notes <b>later</b> (+). If they come after, move them earlier (−).</div>
+  <div class="field" style="justify-content:center"><button data-o="-1000">−1 s</button><button data-o="-100">−100</button><button data-o="-10">−10</button><b id="offV2" style="min-width:80px;text-align:center"></b><button data-o="10">+10</button><button data-o="100">+100</button><button data-o="1000">+1 s</button></div>
+  <div class="field"><button id="offReset">Reset to 0</button><div class="spacer"></div><button class="primary" id="btnSyncClose">Done</button></div>
 </div></dialog>
 
 <dialog id="dlgCharts"><div class="dlg">
@@ -317,7 +329,8 @@ function buildFromParsed(parsed, delay){
     }
     if(beats.length && beats[beats.length-1].time > end) break;
   }
-  return {notes, beats, track: track.difficulty};
+  const sections = (parsed.sections||[]).filter(s => typeof s.msTime === 'number').map(s => ({time: s.msTime + (delay||0), name: String(s.name||'').replace(/_/g,' ').trim()})).filter(s => s.name);
+  return {notes, beats, sections, track: track.difficulty};
 }
 function parseChartBytes(bytes, format, mods){
   return ScanChart.parseChartFile(bytes, format, mods || {});
@@ -394,7 +407,7 @@ function memRange(bytes){ return async (s, e) => bytes.subarray(s, e); }
 function loadChartData(cd, info){
   const parsed = parseChartBytes(cd.bytes, cd.format, cd.mods);
   const built = buildFromParsed(parsed, cd.delay);
-  G.notes = built.notes; G.beats = built.beats; G.first = 0;
+  G.notes = built.notes; G.beats = built.beats; G.sections = built.sections || []; G.first = 0;
   G.chart = Object.assign({diff: built.track}, info || {});
   resetScore();
   setChip('chipChart', G.chart.label ? 'Chart ✓' : 'Chart ✓', 'on');
@@ -451,7 +464,7 @@ async function onTrackChange(track){
   const my = ++lookupToken;
   G.songKey = 'sp:' + track.id;
   G.songOffset = store.get('off.' + G.songKey, 0); showOffset();
-  G.notes = []; G.beats = []; G.chart = null; lastCandidates = []; resetScore();
+  G.notes = []; G.beats = []; G.sections = []; G.chart = null; lastCandidates = []; resetScore();
   setNow(track);
   setChip('chipChart', 'Finding chart…', 'warn');
   showCard({title:'Finding a drum chart…', text: track.name + ' — ' + track.artists.join(', ')});
@@ -603,6 +616,7 @@ function onMidi(e){
   if((st & 0xF0) !== 0x90 || !vel) return;
   document.getElementById('lastNote').textContent = note;
   if(learning){ settings.midiMap = Object.assign({}, settings.midiMap, {[note]: learning}); learning = null; saveSettings(); renderMap(); return; }
+  if(document.getElementById('dlgSync').open){ syncTap(e.timeStamp || performance.now()); return; }
   const lane = settings.midiMap[note];
   if(lane) padHit(lane, e.timeStamp || performance.now(), vel);
 }
@@ -690,6 +704,15 @@ function frame(){
     ctx.fillStyle = b.bar ? 'rgba(255,255,255,.22)' : 'rgba(255,255,255,.07)';
     ctx.fillRect(x0, y - (b.bar?1:0.5), hwW, b.bar ? 2 : 1);
   }
+  // section landmarks
+  ctx.textAlign = 'left'; ctx.font = '700 12px system-ui';
+  for(const s of (G.sections||[])){
+    const y = hitY - (s.time - tt) * pxms;
+    if(y < -20 || y > hitY + 4) continue;
+    ctx.fillStyle = 'rgba(180,140,255,.8)'; ctx.fillRect(x0, y - 1, hwW, 2);
+    ctx.fillStyle = 'rgba(200,170,255,.95)'; ctx.fillText(s.name.toUpperCase(), x0 + 6, y - 6);
+  }
+  if(now - (G.posAt||0) > 200){ G.posAt = now; updatePos(t); }
   // hit line + targets
   ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(x0, hitY - 1, hwW, 2);
   for(let i=0;i<LANES.length;i++){
@@ -816,10 +839,45 @@ function updateHud(){
   const tot = G.perfect + G.good + G.miss;
   document.getElementById('acc').textContent = tot ? `Accuracy ${Math.round((G.perfect + G.good*0.5) / tot * 100)}% · Best ${G.maxCombo}×` : 'Accuracy —';
 }
-function showOffset(){ document.getElementById('offV').textContent = (G.songOffset > 0 ? '+' : '') + G.songOffset + ' ms'; }
+function showOffset(){ const s = (G.songOffset > 0 ? '+' : '') + G.songOffset + ' ms'; document.getElementById('offV').textContent = s; const o2 = document.getElementById('offV2'); if(o2) o2.textContent = s; }
 function bumpOffset(d){
   G.songOffset += d; if(G.songKey) store.set('off.' + G.songKey, G.songOffset); showOffset();
 }
+function updatePos(t){
+  const nameEl = document.getElementById('secName'), timeEl = document.getElementById('secTime');
+  if(t === null || !G.notes.length){ nameEl.textContent = ''; timeEl.textContent = ''; return; }
+  let cur = null, next = null;
+  for(const s of (G.sections||[])){ if(s.time <= t) cur = s; else { next = s; break; } }
+  nameEl.textContent = cur ? cur.name : (next ? 'Before ' + next.name : '');
+  const clk = activeClock().at(performance.now());
+  timeEl.textContent = (clk === null ? '' : 'Song ' + fmtLen(Math.max(0, clk))) + (next ? ' · ' + next.name + ' in ' + Math.max(0, Math.ceil((next.time - t)/1000)) + 's' : '');
+}
+let taps = [];
+function openSync(){ taps = []; document.getElementById('tapMsg').textContent = G.beats.length ? '0 / 8 taps' : 'Load a chart first'; showOffset(); document.getElementById('dlgSync').showModal(); }
+function syncTap(ts){
+  const t = chartTimeAt(ts);
+  if(t === null || !G.beats.length) { document.getElementById('tapMsg').textContent = 'Start the song first'; return; }
+  let lo = 0, hi = G.beats.length - 1;
+  while(lo < hi){ const m = (lo + hi) >> 1; if(G.beats[m].time < t) lo = m + 1; else hi = m; }
+  let b = G.beats[lo]; if(lo > 0 && Math.abs(G.beats[lo-1].time - t) < Math.abs(b.time - t)) b = G.beats[lo-1];
+  taps.push(t - b.time);
+  const msg = document.getElementById('tapMsg');
+  if(taps.length < 8){ msg.textContent = taps.length + ' / 8 taps'; return; }
+  const s = [...taps].sort((a,b)=>a-b); const med = s[s.length >> 1];
+  const spread = s[s.length - 2] - s[1];
+  taps = [];
+  if(spread > 160){ msg.textContent = 'Those taps were uneven — try again, steady on each beat.'; return; }
+  const fix = Math.round(med / 5) * 5;
+  if(Math.abs(fix) < 10){ msg.textContent = 'Already in sync (within ' + Math.abs(Math.round(med)) + ' ms). Tap again to recheck.'; return; }
+  bumpOffset(fix); G.deltas = []; hideSyncFix();
+  msg.textContent = 'Moved notes ' + (fix > 0 ? 'later' : 'earlier') + ' by ' + Math.abs(fix) + ' ms. Tap 8 more to double-check.';
+}
+document.getElementById('tapPad').addEventListener('pointerdown', e => { e.preventDefault(); syncTap(e.timeStamp || performance.now()); });
+document.querySelectorAll('#dlgSync [data-o]').forEach(b => b.onclick = () => bumpOffset(parseInt(b.dataset.o)));
+document.getElementById('offReset').onclick = () => bumpOffset(-G.songOffset);
+document.getElementById('btnSyncClose').onclick = () => closeDlg('dlgSync');
+document.getElementById('offV').style.cursor = 'pointer';
+document.getElementById('offV').onclick = openSync;
 function welcomeCard(){
   if(!sp.tok) return {title:'Ready to play', text:'Connect Spotify in Settings, then play any song — its drum chart loads by itself. Or try the demo first.', welcome:true};
   return {title:'Waiting for Spotify', text:'Start a song in Spotify on this device or any other. The drum chart will load automatically.'};
@@ -892,6 +950,7 @@ document.getElementById('btnCharts').onclick = openCharts;
 document.getElementById('btnLoad').onclick = () => document.getElementById('file').click();
 document.getElementById('file').onchange = e => { const f = e.target.files[0]; if(f) loadFile(f); e.target.value = ''; };
 document.getElementById('btnDemo').onclick = () => demoClock.running ? stopDemo() : startDemo();
+document.getElementById('btnSync').onclick = () => openSync();
 document.getElementById('offM').onclick = () => bumpOffset(-10);
 document.getElementById('offP').onclick = () => bumpOffset(10);
 document.getElementById('syncfix').onclick = e => { bumpOffset(parseInt(e.target.dataset.fix)||0); G.deltas = []; hideSyncFix(); };
