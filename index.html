@@ -317,7 +317,7 @@ const SP_SCOPES = 'streaming user-read-email user-read-private user-read-playbac
 const SP_API = 'https://api.spotify.com/v1';
 const ENCORE_API = 'https://api.enchor.us/v1/search';
 const ENCORE_FILES = 'https://files.enchor.us/';
-const CACHE_V = 'v2:';
+const CACHE_V = 'v3:';
 
 // ================= storage =================
 const store = {
@@ -593,6 +593,8 @@ const diag = {startLag:null, err:null, samples:0};
 // sample the player's position while playing and keep our clock locked to it
 function onPlayerState(st){
   if(!st) return;
+  // never let the song run while DrumSync is waiting for you to press play
+  if(['ready','paused','ended'].includes(clock.mode) && !st.paused && player.p && player.p !== demoPlayer && player.p !== practicePlayer){ player.p.pause().catch(()=>{}); }
   sampleState(st);
 }
 function sampleState(st){
@@ -653,6 +655,12 @@ async function openSong(track){
   if(my !== cur.token) return;
   if(playErr){ clock.mode = 'idle'; updateTransport(); showCard({title:'Couldn’t start Spotify here', text: String(playErr.message||playErr), buttons:[['Try again','retry'],['‹ Songs','back']]}); return; }
   clock.mode = 'ready'; clock.set(0, performance.now()); updateTransport();
+  if(chartOk === 'version'){
+    const v = cur.versionCand.c;
+    setChip('chipChart', 'Other version only', 'warn');
+    showCard({title:'Only a different version is charted', text:`The drum chart is for “${v.name}” (${fmtLen(v.song_length||0)}), but your Spotify song is ${fmtLen(track.duration)}. It won't line up with this recording.`, buttons:[['Use it anyway','useversion'],['Jam without chart','start'],['‹ Songs','back']]});
+    return;
+  }
   if(!chartOk){
     setChip('chipChart', 'No chart', 'err');
     showCard({title:'No drum chart for this one', text: cur.candidates.length ? 'The closest charts look like a different song. You can try one, or just jam along.' : 'Nobody has charted drums for this song yet. You can still jam along with the music.', buttons:[...(cur.candidates.length?[['Pick a chart','charts']]:[]),['Jam without chart','start'],['‹ Songs','back']]});
@@ -677,7 +685,10 @@ async function findChart(track, my){
   } catch(e){ if(my === cur.token) setChip('chipChart', 'Library unreachable', 'err'); return false; }
   if(my !== cur.token) return false;
   cur.candidates = ranked.slice(0, 10);
-  for(const r of ranked.filter(r => r.good).slice(0, 3)){
+  const good = ranked.filter(r => r.good);
+  const sameVer = good.filter(r => r.dl === null || r.dl <= 8000);
+  if(!sameVer.length && good.length){ cur.versionCand = good[0]; return 'version'; }
+  for(const r of sameVer.slice(0, 3)){
     try {
       const cd = await loadEncoreChart(r.c);
       if(my !== cur.token) return false;
@@ -704,8 +715,14 @@ async function primePlayback(track, my){
     if(st && !st.paused && st.track_window && st.track_window.current_track && st.track_window.current_track.uri === track.uri) break;
     await sleep(120);
   }
-  await player.p.pause();
-  await player.p.seek(0);
+  // make sure it really stopped: Spotify's play command can land after our pause
+  for(let k=0;k<12;k++){
+    try { await player.p.pause(); } catch(e){}
+    await sleep(250);
+    const s2 = await player.p.getCurrentState().catch(()=>null);
+    if(s2 && s2.paused){ await sleep(300); const s3 = await player.p.getCurrentState().catch(()=>null); if(s3 && s3.paused) break; }
+  }
+  try { await player.p.seek(0); } catch(e){}
   await sleep(150);
   try { await player.p.setVolume(settings.vol); } catch(e){}
   cur.atZero = true;
@@ -715,7 +732,7 @@ async function startFrom(from){
   if(!['ready','paused','ended'].includes(clock.mode)) return;
   ensureAudio(); hideCard();
   if(clock.mode === 'ended' || from === 0){ from = 0; rewindTo(-syncOffset()); resetScore(); }
-  if(!(cur.atZero && from === 0)){ try { await player.p.seek(Math.max(0, Math.round(from))); } catch(e){} }
+  try { await player.p.seek(Math.max(0, Math.round(from))); } catch(e){}
   cur.atZero = false;
   rewindTo(from - syncOffset());
   const n = settings.countin|0;
@@ -1234,6 +1251,7 @@ document.getElementById('card').addEventListener('click', e => {
   if(a === 'charts') openCharts();
   if(a === 'retry' && cur.track) openSong(cur.track);
   if(a === 'dismiss') hideCard();
+  if(a === 'useversion' && cur.versionCand) useCandidate(cur.versionCand);
   if(a === 'again'){ hideCard(); startFrom(P.a + syncOffset()); }
   if(a === 'withsong'){ hideCard(); const from = P.a + syncOffset(); stopPractice(); hideCard(); clock.mode = 'paused'; clock.set(from, performance.now()); startFrom(from); }
 });
