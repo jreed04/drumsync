@@ -147,6 +147,7 @@ input[type=range]{flex:1}
   <div class="field"><label>Count-in</label><select id="countin"><option value="4">4 clicks</option><option value="8">8 clicks (2 bars)</option><option value="0">None</option></select></div>
   <div class="field"><label>Global sync</label><input type="range" id="gsync" min="-500" max="500" step="10"><span id="gsyncV"></span></div>
   <div class="field"><label>Input delay</label><input type="range" id="lat" min="-100" max="200" step="5"><span id="latV"></span></div>
+  <div class="field"><label>Sync readout</label><select id="dbg"><option value="0">Off</option><option value="1">On (shows timing numbers at the top)</option></select></div>
   <div class="field"><label>On-screen pads</label><select id="padsOpt"><option value="0">Hidden</option><option value="1">Shown (for testing)</option></select></div>
   <h3>My kit</h3>
   <div class="field"><label>Kit</label><select id="kitSel"></select></div>
@@ -363,7 +364,7 @@ const clock = {
   mode:'idle', // idle | loading | ready | countin | playing | paused | ended
   base:0, baseT:0, countEnd:0, countFrom:0, rate:1,
   at(ts){
-    if(this.mode === 'countin') return this.countFrom - Math.max(0, this.countEnd - ts) * this.rate;
+    if(this.mode === 'countin') return this.hold ? this.countFrom : this.countFrom - Math.max(0, this.countEnd - ts) * this.rate;
     if(this.mode === 'playing') return this.base + (ts - this.baseT) * this.rate;
     if(this.mode === 'paused' || this.mode === 'ready' || this.mode === 'ended') return this.base;
     return null;
@@ -587,6 +588,7 @@ const player = {
   activate(){ try { this.p && this.p.activateElement && this.p.activateElement(); } catch(e){} },
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const diag = {startLag:null, err:null, samples:0};
 
 // sample the player's position while playing and keep our clock locked to it
 function onPlayerState(st){
@@ -603,6 +605,7 @@ function sampleState(st){
   if(player.lastPos === st.position) return; // stale sample
   player.lastPos = st.position;
   const now = performance.now(), est = clock.at(now), err = st.position - est;
+  diag.err = Math.round(err); diag.samples++;
   if(Math.abs(err) > 300) clock.set(st.position, now);
   else clock.set(est + err * 0.2, now);
   if(cur.track && st.position > cur.track.duration - 400) songEnded();
@@ -724,9 +727,29 @@ async function startFrom(from){
   showCount(n, beatMs);
   await sleep(Math.max(0, total - 20));
   if(my !== cur.token || clock.mode !== 'countin') return;
+  // Hold the notes at the line until Spotify's audio is actually moving, then lock to its real position
+  const isReal = player.p && player.p !== demoPlayer && player.p !== practicePlayer;
+  clock.hold = true;
+  const t0 = performance.now();
   try { await player.p.resume(); } catch(e){}
+  let startPos = from;
+  if(isReal){
+    let first = null;
+    while(performance.now() - t0 < 2500){
+      if(my !== cur.token || clock.mode !== 'countin'){ clock.hold = false; return; }
+      let st = null; try { st = await player.p.getCurrentState(); } catch(e){}
+      if(st && !st.paused){
+        if(first === null) first = st.position;
+        else if(st.position > first + 15){ startPos = st.position; break; }
+      }
+      await sleep(20);
+    }
+    diag.startLag = Math.round(performance.now() - t0);
+    if(startPos === from) startPos = from + Math.max(0, performance.now() - t0 - 400); // no report from Spotify: assume it started ~0.4 s after we asked
+  }
+  clock.hold = false;
   player.lastPos = null;
-  clock.set(from, performance.now()); clock.mode = 'playing'; updateTransport();
+  clock.set(startPos, performance.now()); clock.mode = 'playing'; updateTransport();
   startPolling(); keepAwake();
 }
 function showCount(n, beatMs){
@@ -975,6 +998,7 @@ function updatePos(t){
   let c = null, nx = null; for(const s of G.sections){ if(s.time <= t) c = s; else { nx = s; break; } }
   a.textContent = c ? c.name : (nx ? 'Intro' : '');
   const pos = clock.at(performance.now());
+  if(settings.debug){ b.textContent = `sync: start wait ${diag.startLag ?? '–'} ms · Spotify vs notes ${diag.err ?? '–'} ms · offset ${syncOffset()} ms · ${diag.samples} samples`; return; }
   b.textContent = (P.on ? 'Practice ' + Math.round(clock.rate*100) + '%' + (P.loop && P.name ? ' · looping ' + P.name : '') + ' · ' : '') + (pos !== null ? fmtLen(Math.max(0,pos)) + (cur.track ? ' / ' + fmtLen(cur.track.duration) : '') : '') + (nx ? ' · ' + nx.name + ' in ' + Math.max(0, Math.ceil((nx.time - t)/1000)) + 's' : '');
 }
 
@@ -1249,6 +1273,7 @@ function openSettings(){
   document.getElementById('padsOpt').value = settings.pads ? '1' : '0';
   document.getElementById('vol').value = settings.vol;
   document.getElementById('countin').value = String(settings.countin);
+  document.getElementById('dbg').value = settings.debug ? '1' : '0';
   labels(); renderMap(); document.getElementById('dlgSet').showModal();
 }
 function labels(){
@@ -1285,6 +1310,7 @@ bindSet('lenient', 'lenient', v => v === '1');
 bindSet('lat', 'latency', v => parseInt(v));
 bindSet('gsync', 'gsync', v => parseInt(v));
 bindSet('countin', 'countin', v => parseInt(v));
+bindSet('dbg', 'debug', v => v === '1');
 bindSet('vol', 'vol', parseFloat, () => { if(player.p && player.p !== demoPlayer && clock.mode !== 'loading') player.p.setVolume(settings.vol).catch(()=>{}); });
 bindSet('padsOpt', 'pads', v => v === '1', renderPads);
 document.getElementById('btnSpConnect').onclick = () => sp.login();
