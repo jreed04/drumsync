@@ -143,7 +143,9 @@ input[type=range]{flex:1}
   <h3>Gameplay</h3>
   <div class="field"><label>Difficulty</label><select id="diff"><option value="expert">Expert</option><option value="hard">Hard</option><option value="medium">Medium</option><option value="easy">Easy</option></select></div>
   <div class="field"><label>Scroll speed</label><input type="range" id="speed" min="0.5" max="2.5" step="0.1"><span id="speedV"></span></div>
-  <div class="field"><label>Forgiving pads</label><select id="lenient"><option value="1">On: same-color pads count (Rock Band style)</option><option value="0">Off: exact pad only</option></select></div>
+  <div class="field"><label>Toms</label><select id="lenient"><option value="1">Forgiving: any tom counts</option><option value="0">Exact tom only</option></select></div>
+  <div class="field"><label>Cymbals</label><select id="lenientCym"><option value="0">Exact: hit the right cymbal</option><option value="1">Forgiving: any cymbal counts</option></select></div>
+  <div class="field"><label>Chart "blue cymbal"</label><select id="blueCym"><option value="auto">Auto: steady = Ride, accents = Crash 2</option><option value="ride">Always Ride</option><option value="crash">Always Crash 2</option></select></div>
   <div class="field"><label>Count-in</label><select id="countin"><option value="4">4 clicks</option><option value="8">8 clicks (2 bars)</option><option value="0">None</option></select></div>
   <div class="field"><label>Global sync</label><input type="range" id="gsync" min="-500" max="500" step="10"><span id="gsyncV"></span></div>
   <div class="field"><label>Input delay</label><input type="range" id="lat" min="-100" max="200" step="5"><span id="latV"></span></div>
@@ -258,6 +260,7 @@ const VOICES = {
   TL:{name:'Floor tom', letter:'F', color:'#b07cff', cym:false},
   RD:{name:'Ride', letter:'R', color:'#4fd8e8', cym:true},
   CR:{name:'Crash', letter:'C', color:'#7fdc5a', cym:true},
+  C2:{name:'Crash 2', letter:'C2', color:'#d7f25a', cym:true},
 };
 // Screen lanes: which voices land in each
 const LANE_DEFS = {
@@ -269,27 +272,28 @@ const LANE_DEFS = {
   FT:{name:'Floor', voices:['TL'], w:0.85},
   RD:{name:'Ride', voices:['RD'], w:1},
   CR:{name:'Crash', voices:['CR'], w:1},
+  C2:{name:'Crash 2', voices:['C2'], w:1},
   RBR:{name:'Red', voices:['SN'], w:1, color:'#ff4d5e'},
   RBY:{name:'Yellow', voices:['HH','TH'], w:1, color:'#ffd23f'},
-  RBB:{name:'Blue', voices:['RD','TM'], w:1, color:'#3d9bff'},
+  RBB:{name:'Blue', voices:['RD','TM','C2'], w:1, color:'#3d9bff'},
   RBG:{name:'Green', voices:['CR','TL'], w:1, color:'#3ddc84'},
 };
 // Kit presets: your physical pads, what each pad plays, default lane order and MIDI notes
 const PRESETS = {
   strike: { name:'Alesis Strike Pro SE', tip:'If the hi-hat acts oddly over USB, set HH Compatibility to External on the module.',
-    pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Tom 3','TM'],['T4','Tom 4 (floor)','TL'],['RD','Ride','RD'],['C1','Crash 1','CR'],['C2','Crash 2','CR'],['C3','Crash 3','CR']],
-    lanes:['HH','SN','T1','T23','FT','RD','CR'],
+    pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Tom 3','TM'],['T4','Tom 4 (floor)','TL'],['RD','Ride','RD'],['C1','Crash 1 (left)','CR'],['C2','Crash 2 (right of ride)','C2'],['C3','Crash 3 (far left)','CR']],
+    lanes:['HH','SN','T1','T23','FT','RD','CR','C2'],
     map:{35:'KK',36:'KK',38:'SN',40:'SN',37:'SN',42:'HH',46:'HH',26:'HH',22:'HH',48:'T1',50:'T1',45:'T2',47:'T2',43:'T3',58:'T3',41:'T4',49:'C1',55:'C1',57:'C2',52:'C2',51:'RD',59:'RD',53:'RD'} },
   std5: { name:'Standard 5-piece',
-    pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Floor tom','TL'],['RD','Ride','RD'],['C1','Crash','CR'],['C2','Crash 2','CR']],
-    lanes:['HH','SN','T1','T2','FT','RD','CR'],
+    pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Floor tom','TL'],['RD','Ride','RD'],['C1','Crash','CR'],['C2','Crash 2','C2']],
+    lanes:['HH','SN','T1','T2','FT','RD','CR','C2'],
     map:{35:'KK',36:'KK',38:'SN',40:'SN',37:'SN',42:'HH',46:'HH',26:'HH',22:'HH',48:'T1',50:'T1',45:'T2',47:'T2',41:'T3',43:'T3',58:'T3',49:'C1',55:'C1',57:'C2',52:'C2',51:'RD',59:'RD',53:'RD'} },
   rb4: { name:'Rock Band 4-lane',
-    pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Floor tom','TL'],['RD','Ride','RD'],['C1','Crash','CR'],['C2','Crash 2','CR']],
+    pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Floor tom','TL'],['RD','Ride','RD'],['C1','Crash','CR'],['C2','Crash 2','C2']],
     lanes:['RBR','RBY','RBB','RBG'],
     map:{35:'KK',36:'KK',38:'SN',40:'SN',37:'SN',42:'HH',46:'HH',26:'HH',22:'HH',48:'T1',50:'T1',45:'T2',47:'T2',41:'T3',43:'T3',58:'T3',49:'C1',55:'C1',57:'C2',52:'C2',51:'RD',59:'RD',53:'RD'} },
 };
-const TOMS = ['TH','TM','TL'], CYMS = ['CR','RD'];
+const TOMS = ['TH','TM','TL'], CYMS = ['CR','RD','C2'];
 const PERFECT_MS = 45, GOOD_MS = 95;
 const KEYS = {' ':'KK','f':'SN','d':'HH','j':'T1','k':'T2','l':'T3',';':'RD','s':'C1','a':'C2'};
 // ----- derived kit state (rebuilt whenever the preset or lane order changes) -----
@@ -301,7 +305,8 @@ function rebuildKit(){
   KIT.preset = p;
   KIT.pads = Object.fromEntries(p.pads.map(([id, name, voice]) => [id, {id, name, voice}]));
   const order = (settings.laneOrders && settings.laneOrders[settings.kit]) || p.lanes;
-  KIT.lanes = order.filter(id => LANE_DEFS[id]).map(id => Object.assign({id}, LANE_DEFS[id]));
+  const full = order.filter(id => LANE_DEFS[id]).concat(p.lanes.filter(id => !order.includes(id)));
+  KIT.lanes = full.map(id => Object.assign({id}, LANE_DEFS[id]));
   KIT.laneOfVoice = {};
   KIT.lanes.forEach((l, i) => l.voices.forEach(v => { KIT.laneOfVoice[v] = i; }));
   for(const n of (G && G.notes) || []) n.lane = KIT.laneOfVoice[n.voice];
@@ -310,9 +315,8 @@ function rebuildKit(){
 function padAccepts(padId){
   const pad = KIT.pads[padId]; if(!pad) return [];
   const v = pad.voice;
-  if(!settings.lenient) return [v];
-  if(TOMS.includes(v)) return TOMS;       // any tom counts for any tom
-  if(CYMS.includes(v)) return CYMS;       // crash and ride count for each other
+  if(TOMS.includes(v)) return settings.lenient ? TOMS : [v];        // toms: any tom counts unless strict
+  if(CYMS.includes(v)) return settings.lenientCym ? CYMS : [v];     // cymbals: exact cymbal unless forgiving
   return [v];
 }
 const SP_SCOPES = 'streaming user-read-email user-read-private user-read-playback-state user-modify-playback-state user-read-currently-playing playlist-read-private playlist-read-collaborative user-library-read';
@@ -335,7 +339,7 @@ const idb = (()=>{
     async set(k,v){ try{ const db = await open(); await new Promise((res,rej)=>{ const t = db.transaction('charts','readwrite'); t.objectStore('charts').put(v,k); t.oncomplete=res; t.onerror=()=>rej(t.error); }); }catch(e){} },
   };
 })();
-const DEFAULTS = {clientId:'5795437591f847c094cb6e06126d3776', diff:'expert', speed:1.2, lenient:true, latency:0, gsync:0, pads:false, vol:0.8, countin:4, kit:'strike', kitMaps:{}, laneOrders:{}, autoSync:true};
+const DEFAULTS = {clientId:'5795437591f847c094cb6e06126d3776', diff:'expert', speed:1.2, lenient:true, latency:0, gsync:0, pads:false, vol:0.8, countin:4, kit:'strike', kitMaps:{}, laneOrders:{}, autoSync:true, lenientCym:false, blueCym:'auto'};
 const settings = Object.assign({}, DEFAULTS, store.get('settings', {}));
 if(!settings.clientId) settings.clientId = DEFAULTS.clientId;
 delete settings.midiMap;
@@ -408,6 +412,14 @@ function buildFromParsed(parsed, delay){
     notes.push({time, voice, lane: KIT.laneOfVoice[voice], st:0});
   }
   notes.sort((a,b)=>a.time-b.time);
+  const blue = notes.filter(n => n.voice === 'RD');
+  for(let i=0;i<blue.length;i++){
+    const prev = blue[i-1], next = blue[i+1];
+    const steady = (prev && blue[i].time - prev.time <= 650) || (next && next.time - blue[i].time <= 650);
+    const mode = settings.blueCym || 'auto';
+    blue[i].voice = mode === 'ride' ? 'RD' : mode === 'crash' ? 'C2' : (steady ? 'RD' : 'C2');
+  }
+  for(const n of notes) n.lane = KIT.laneOfVoice[n.voice];
   const beats = [];
   const res = parsed.resolution || 192;
   const end = (notes.length ? notes[notes.length-1].time : 0) + 3000;
@@ -1001,7 +1013,7 @@ function frame(){
       ctx.fillStyle = missed ? '#3a3f4b' : V.color;
       if(V.cym){ ctx.beginPath(); ctx.ellipse(cx, y, w*0.38, nh*0.55, 0, 0, Math.PI*2); ctx.fill(); }
       else { roundRect(cx - w*0.38, y - nh/2, w*0.76, nh, 6); ctx.fill(); }
-      if(!missed && nh >= 14){ ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.font = '900 ' + Math.round(Math.min(nh*0.75, 17)) + 'px system-ui'; ctx.textAlign = 'center'; ctx.fillText(V.letter, cx, y + 1); }
+      if(!missed && nh >= 14){ ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.font = '900 ' + Math.round(Math.min(nh*0.75, 17) * (V.letter.length > 1 ? 0.8 : 1)) + 'px system-ui'; ctx.textAlign = 'center'; ctx.fillText(V.letter, cx, y + 1); }
     }
   }
   ctx.textBaseline = 'alphabetic';
@@ -1406,6 +1418,8 @@ function openSettings(){
   document.getElementById('diff').value = settings.diff;
   document.getElementById('speed').value = settings.speed;
   document.getElementById('lenient').value = settings.lenient ? '1' : '0';
+  document.getElementById('lenientCym').value = settings.lenientCym ? '1' : '0';
+  document.getElementById('blueCym').value = settings.blueCym || 'auto';
   document.getElementById('lat').value = settings.latency;
   document.getElementById('gsync').value = settings.gsync;
   document.getElementById('padsOpt').value = settings.pads ? '1' : '0';
@@ -1446,6 +1460,8 @@ const bindSet = (id, key, conv, after) => document.getElementById(id).addEventLi
 bindSet('diff', 'diff', v => v, () => { if(cur.track && G.chart){ idb.get(CACHE_V + G.songKey).then(c => { if(c) applyChart(c, c.info); }); } });
 bindSet('speed', 'speed', parseFloat);
 bindSet('lenient', 'lenient', v => v === '1');
+bindSet('lenientCym', 'lenientCym', v => v === '1');
+bindSet('blueCym', 'blueCym', v => v, () => { if(G.chart && G.songKey) idb.get(CACHE_V + G.songKey).then(c => { if(c){ applyChart(c, c.info); if(['playing','countin'].includes(clock.mode)) rewindTo(chartTimeAt(performance.now())); } }); });
 bindSet('lat', 'latency', v => parseInt(v));
 bindSet('gsync', 'gsync', v => parseInt(v));
 bindSet('countin', 'countin', v => parseInt(v));
