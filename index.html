@@ -358,7 +358,7 @@ const G = {
   flashes:{}, popups:[], deltas:[], songKey:null, songOffset:0,
 };
 function resetScore(){
-  Object.assign(G, {score:0, combo:0, maxCombo:0, perfect:0, good:0, miss:0, deltas:[], popups:[]});
+  Object.assign(G, {score:0, combo:0, maxCombo:0, perfect:0, good:0, miss:0, deltas:[], popups:[], cal:[]});
   for(const n of G.notes) n.st = 0;
   G.first = 0; updateHud(); hideSyncFix();
 }
@@ -882,6 +882,7 @@ function padHit(padId, ts){
   const t = chartTimeAt(ts); if(t === null || !G.notes.length) return;
   const th = t - settings.latency * clock.rate;
   const acc = padAccepts(padId), ok = v => acc.includes(v);
+  calibrate(pad.voice, th);
   let best = -1, bestD = 1e9;
   for(let i = G.first; i < G.notes.length; i++){
     const n = G.notes[i]; if(n.time > th + GOOD_MS) break;
@@ -897,6 +898,31 @@ function padHit(padId, ts){
   G.popups.push({lane:n.voice === 'KK' ? -1 : n.lane, text: perfect ? 'PERFECT' : (th < n.time ? 'EARLY' : 'LATE'), color: perfect ? '#3ddc84' : '#ffd23f', at: performance.now()});
   G.deltas.push(th - n.time); if(G.deltas.length > 32) G.deltas.shift();
   checkSync(); updateHud();
+}
+// ---- sync while you play: kick and snare hits that land the same distance from the chart every time ----
+function calibrate(voice, th){
+  if(voice !== 'KK' && voice !== 'SN') return;
+  if(clock.mode !== 'playing' || P.on || player.p === demoPlayer) return;
+  // nearest and second-nearest chart notes of this drum
+  let best = null, second = null;
+  const lo = lowerBound(th - 900);
+  for(let i = lo; i < G.notes.length; i++){
+    const n = G.notes[i]; if(n.time > th + 900) break; if(n.voice !== voice) continue;
+    const d = th - n.time;
+    if(!best || Math.abs(d) < Math.abs(best)){ second = best; best = d; } else if(second === null || Math.abs(d) < Math.abs(second)) second = d;
+  }
+  if(best === null) return;
+  if(second !== null && Math.abs(second) < Math.abs(best) * 1.8) return;   // ambiguous: two notes nearly equally close
+  G.cal = G.cal || []; G.cal.push(best); if(G.cal.length > 20) G.cal.shift();
+  if(G.cal.length < 12) return;
+  const s = [...G.cal].sort((a,b)=>a-b), med = s[s.length>>1];
+  const mad = [...G.cal].map(x => Math.abs(x - med)).sort((a,b)=>a-b)[G.cal.length>>1];
+  if(mad > 45 || Math.abs(med) < 35) return;
+  const fix = Math.round(med / 5) * 5;
+  bumpOffset(fix); store.set('synced.' + G.songKey, true);
+  G.cal = []; G.deltas = []; hideSyncFix();
+  for(const n of G.notes){ const t = chartTimeAt(performance.now()); if(t !== null && n.time > t - 150 && n.st >= 3) n.st = 0; }
+  toast(`Synced to your playing: notes moved ${(Math.abs(fix)/1000).toFixed(2)} s ${fix > 0 ? 'later' : 'earlier'}`);
 }
 function sweepMisses(t){
   while(G.first < G.notes.length){
