@@ -155,6 +155,7 @@ input[type=range]{flex:1}
   <div class="field"><label>Global sync</label><input type="range" id="gsync" min="-500" max="500" step="10"><span id="gsyncV"></span></div>
   <div class="field"><label>Input delay</label><input type="range" id="lat" min="-100" max="200" step="5"><span id="latV"></span></div>
   <div class="field"><label>Auto-sync new songs</label><select id="autoSyncOpt"><option value="1">On: listen with the mic the first time</option><option value="0">Off</option></select></div>
+  <div class="field"><label>Fix drift with mic</label><select id="micWarp"><option value="first">On: first full play of each song</option><option value="always">Always listen</option><option value="off">Off</option></select></div>
   <div class="field"><label>Sync readout</label><select id="dbg"><option value="0">Off</option><option value="1">On (shows timing numbers at the top)</option></select></div>
   <div class="field"><label>On-screen pads</label><select id="padsOpt"><option value="0">Hidden</option><option value="1">Shown (for testing)</option></select></div>
   <h3>My kit</h3>
@@ -388,7 +389,16 @@ const clock = {
   },
   set(pos, ts){ this.base = pos; this.baseT = ts; },
 };
-function chartTimeAt(ts){ const p = clock.at(ts); return p === null ? null : p - syncOffset(); }
+function chartTimeAt(ts){ const p = clock.at(ts); return p === null ? null : p - syncOffset() - warpAt(p); }
+// ---- stretch sync: drift corrections measured along the song, as [songPos, extra offset] anchors ----
+function warpAt(pos){
+  const W = G.warp; if(!W || !W.length) return 0;
+  if(pos <= W[0][0]) return W[0][1];
+  for(let i=1;i<W.length;i++){ if(pos <= W[i][0]){ const [p0,d0] = W[i-1], [p1,d1] = W[i]; return d0 + (d1 - d0) * (pos - p0) / (p1 - p0); } }
+  const n = W.length; if(n < 2) return W[n-1][1];
+  const [pa,da] = W[0], [pb,db] = W[n-1]; let slope = (db - da) / Math.max(1, pb - pa); slope = Math.max(-0.03, Math.min(0.03, slope));
+  return db + slope * (pos - pb);
+}
 
 // ================= chart parsing =================
 function voiceFor(type, flags, hasCym, drumType){
@@ -668,7 +678,7 @@ async function openSong(track){
   document.getElementById('pTitle').textContent = track.name;
   document.getElementById('pSub').textContent = track.artists.join(', ');
   G.notes = []; G.beats = []; G.sections = []; G.chart = null; cur.candidates = []; resetScore();
-  G.songKey = 'sp:' + track.id; G.songOffset = store.get('off2.' + G.songKey, 0);
+  G.songKey = 'sp:' + track.id; G.songOffset = store.get('off2.' + G.songKey, 0); G.warp = store.get('warp.' + G.songKey, []);
   clock.mode = 'loading'; updateTransport();
   setChip('chipChart', 'Finding chart…', 'warn');
   showCard({title:'Getting ready…', text:'Finding the drum chart and loading the song.'});
@@ -793,6 +803,7 @@ async function startFrom(from){
   clock.hold = false;
   player.lastPos = null;
   clock.set(startPos, performance.now()); clock.mode = 'playing'; updateTransport();
+  if(isReal) startListening();
   startPolling(); keepAwake();
 }
 function showCount(n, beatMs){
@@ -802,6 +813,7 @@ function showCount(n, beatMs){
   for(let i=0;i<n;i++) setTimeout(() => { el.textContent = String(n - i > 4 ? (n - i - 4) : n - i); if(i === n-1) setTimeout(()=>{ el.style.display='none'; }, beatMs*0.9); }, i * beatMs);
 }
 async function pauseSong(){
+  stopListening();
   if(clock.mode === 'countin'){ clock.mode = 'paused'; clock.set(clock.countFrom, performance.now()); document.getElementById('countBig').style.display='none'; updateTransport(); pausedCard(); return; }
   if(clock.mode !== 'playing') return;
   const pos = clock.at(performance.now());
@@ -834,12 +846,15 @@ async function sectionBack(){
   startFrom(from);
 }
 function songEnded(){
+  stopListening();
+  if(LS.covered && cur.track && LS.covered > cur.track.duration * 0.6) store.set('warpDone.' + G.songKey, true);
   if(clock.mode === 'ended') return;
   clock.mode = 'ended'; stopPolling(); updateTransport();
   const tot = G.perfect + G.good + G.miss;
   showCard({title:'Song complete', text: tot ? `Score ${G.score.toLocaleString()} · Accuracy ${Math.round((G.perfect + G.good*0.5)/tot*100)}% · Best streak ${G.maxCombo}` : 'Nice jam.', buttons:[['⟲ Play again','restart','primary'],['‹ Songs','back']]});
 }
 function stopSong(){
+  stopListening();
   cur.token++; stopPolling();
   if(player.p && (clock.mode === 'playing' || clock.mode === 'countin')) player.p.pause().catch(()=>{});
   clock.mode = 'idle'; document.getElementById('countBig').style.display = 'none';
@@ -1067,8 +1082,9 @@ function updatePos(t){
   let c = null, nx = null; for(const s of G.sections){ if(s.time <= t) c = s; else { nx = s; break; } }
   a.textContent = c ? c.name : (nx ? 'Intro' : '');
   const pos = clock.at(performance.now());
-  if(settings.debug){ b.textContent = `sync: start wait ${diag.startLag ?? '–'} ms · Spotify vs notes ${diag.err ?? '–'} ms · offset ${syncOffset()} ms · ${diag.samples} samples`; return; }
+  if(settings.debug){ b.textContent = `sync: drift ${diag.warp ?? '–'} ms · start wait ${diag.startLag ?? '–'} ms · Spotify vs notes ${diag.err ?? '–'} ms · offset ${syncOffset()} ms · ${diag.samples} samples`; return; }
   b.textContent = (P.on ? 'Practice ' + Math.round(clock.rate*100) + '%' + (P.loop && P.name ? ' · looping ' + P.name : '') + ' · ' : '') + (pos !== null ? fmtLen(Math.max(0,pos)) + (cur.track ? ' / ' + fmtLen(cur.track.duration) : '') : '') + (nx ? ' · ' + nx.name + ' in ' + Math.max(0, Math.ceil((nx.time - t)/1000)) + 's' : '');
+  if(LS.on) b.textContent = '🎤 locking to the song · ' + b.textContent;
 }
 
 // ================= library UI =================
@@ -1298,6 +1314,76 @@ function syncDone(res, note){
   showCard({title, text, buttons:[['▶ Play','start','bigplay primary'],['Re-sync','resync']]});
 }
 
+// ================= stretch sync listener =================
+const LS = {on:false, stream:null, an:null, iv:null, frames:[], lastEst:0, covered:0, misses:0, prev:null};
+function clearWarp(){ G.warp = []; store.del('warp.' + G.songKey); store.del('warpDone.' + G.songKey); }
+async function startListening(){
+  const mode = settings.micWarp || 'first';
+  if(mode === 'off' || LS.on) return;
+  if(mode === 'first' && store.get('warpDone.' + G.songKey, false)) return;
+  if(!G.notes.length || !navigator.mediaDevices) return;
+  try {
+    LS.stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}});
+  } catch(e){ return; }
+  if(clock.mode !== 'playing'){ LS.stream.getTracks().forEach(t => t.stop()); return; }
+  ensureAudio();
+  const src = audioCtx.createMediaStreamSource(LS.stream);
+  LS.an = audioCtx.createAnalyser(); LS.an.fftSize = 1024; LS.an.smoothingTimeConstant = 0; src.connect(LS.an);
+  const db = new Float32Array(LS.an.frequencyBinCount);
+  LS.on = true; LS.frames = []; LS.prev = null; LS.lastEst = clock.at(performance.now()); LS.misses = 0;
+  LS.iv = setInterval(() => {
+    if(clock.mode !== 'playing') return;
+    const pos = clock.at(performance.now());
+    LS.an.getFloatFrequencyData(db);
+    let lowF = 0, highF = 0; const mag = new Float32Array(200);
+    for(let i=1;i<200;i++){ mag[i] = Math.pow(10, db[i]/20); if(LS.prev){ const d = mag[i] - LS.prev[i]; if(d > 0){ if(i <= 4) lowF += d; else highF += d; } } }
+    LS.prev = mag; LS.frames.push([pos, lowF, highF]);
+    while(LS.frames.length && LS.frames[0][0] < pos - 16000) LS.frames.shift();
+    if(pos - LS.lastEst >= 4000 && LS.frames.length && pos - LS.frames[0][0] >= 10000){ LS.lastEst = pos; estimateDrift(pos); }
+  }, 8);
+}
+function stopListening(){
+  if(!LS.on) return;
+  clearInterval(LS.iv); LS.on = false;
+  try { LS.stream.getTracks().forEach(t => t.stop()); } catch(e){}
+}
+// measure the offset over the last ~12 s and add it as a stretch anchor
+function estimateDrift(pos){
+  const a = pos - 12000, STEP = 10, N = Math.ceil((pos - a) / STEP) + 1;
+  const fr = LS.frames.filter(f => f[0] >= a).map(f => [f[0] - a, f[1], f[2]]);
+  const envs = [envelope(fr, 1, N, STEP), envelope(fr, 2, N, STEP)];
+  const pres = envs.map(e => { const p = new Float64Array(N+1), q = new Float64Array(N+1); for(let k=0;k<N;k++){ p[k+1] = p[k] + e[k]; q[k+1] = q[k] + e[k]*e[k]; } return [p, q]; });
+  const center = pos - 6000;
+  const base = syncOffset(), L0 = base + warpAt(center);
+  const kick = G.notes.filter(n => n.voice === 'KK').map(n => n.time), other = G.notes.filter(n => n.voice !== 'KK').map(n => n.time);
+  const scores = [];
+  // search both the offset at the window centre and how fast it is drifting across the window
+  for(let sl = -0.03; sl <= 0.0301; sl += 0.0025){
+    for(let L = L0 - 400; L <= L0 + 400; L += STEP){
+      const toK = t => { const p = t + L; return Math.round((p + sl * (p - center) - a) / STEP); };
+      const kk = [...new Set(kick.map(toK).filter(k => k >= 30 && k < N - 10))].sort((x,y)=>x-y);
+      const ko = [...new Set(other.map(toK).filter(k => k >= 30 && k < N - 10))].sort((x,y)=>x-y);
+      const s1 = kk.length >= 4 ? corrScore(envs[0], pres[0][0], pres[0][1], kk, N) : null;
+      const s2 = ko.length >= 6 ? corrScore(envs[1], pres[1][0], pres[1][1], ko, N) : null;
+      if(s1 === null && s2 === null) continue;
+      scores.push({L, sl, v: (s1 || 0) * 0.45 + (s2 || 0) * 0.55});
+    }
+  }
+  if(scores.length < 40) return;
+  const sorted = [...scores].sort((x,y) => y.v - x.v), best = sorted[0];
+  const mean = scores.reduce((t,x)=>t+x.v,0)/scores.length, sd = Math.sqrt(scores.reduce((t,x)=>t+(x.v-mean)**2,0)/scores.length) || 1;
+  const z = (best.v - mean) / sd;
+  if(z < 3 || best.v < 0.08) return;
+  if(Math.abs(best.L - L0) > 250){ if(++LS.misses < 2) return; }   // a big jump has to be confirmed twice
+  LS.misses = 0;
+  const d = best.L - base;
+  const W = (G.warp || []).filter(x => Math.abs(x[0] - center) > 3000);
+  W.push([Math.round(center), Math.round(d)]); W.sort((x,y) => x[0] - y[0]);
+  G.warp = W; store.set('warp.' + G.songKey, W); store.set('synced.' + G.songKey, true);
+  LS.covered = Math.max(LS.covered || 0, center);
+  diag.warp = Math.round(d);
+}
+
 // ================= drag to sync =================
 const DR = {on:false, y0:0, off0:0, active:false};
 function pxPerMs(){ const hitY = H * 0.84, look = 2400 / settings.speed; return (hitY - 10) / look; }
@@ -1449,7 +1535,7 @@ document.getElementById('card').addEventListener('click', e => {
   if(a === 'retry' && cur.track) openSong(cur.track);
   if(a === 'dismiss') hideCard();
   if(a === 'skipsync' && syncRun) syncRun.abort = true;
-  if(a === 'resync'){ store.del('synced.' + G.songKey); autoSync(); }
+  if(a === 'resync'){ store.del('synced.' + G.songKey); clearWarp(); autoSync(); }
   if(a === 'useversion' && cur.versionCand) useCandidate(cur.versionCand);
   if(a === 'again'){ hideCard(); startFrom(P.a + syncOffset()); }
   if(a === 'withsong'){ hideCard(); const from = P.a + syncOffset(); stopPractice(); hideCard(); clock.mode = 'paused'; clock.set(from, performance.now()); startFrom(from); }
@@ -1495,6 +1581,7 @@ function openSettings(){
   document.getElementById('countin').value = String(settings.countin);
   document.getElementById('dbg').value = settings.debug ? '1' : '0';
   document.getElementById('autoSyncOpt').value = settings.autoSync ? '1' : '0';
+  document.getElementById('micWarp').value = settings.micWarp || 'first';
   labels(); renderMap(); document.getElementById('dlgSet').showModal();
 }
 function labels(){
@@ -1535,6 +1622,7 @@ bindSet('gsync', 'gsync', v => parseInt(v));
 bindSet('countin', 'countin', v => parseInt(v));
 bindSet('dbg', 'debug', v => v === '1');
 bindSet('autoSyncOpt', 'autoSync', v => v === '1');
+bindSet('micWarp', 'micWarp', v => v);
 bindSet('vol', 'vol', parseFloat, () => { if(player.p && player.p !== demoPlayer && clock.mode !== 'loading') player.p.setVolume(settings.vol).catch(()=>{}); });
 bindSet('padsOpt', 'pads', v => v === '1', renderPads);
 document.getElementById('btnSpConnect').onclick = () => sp.login();
@@ -1553,7 +1641,7 @@ document.getElementById('cv').addEventListener('pointerdown', () => { if(DR.on) 
 document.getElementById('tapPad').addEventListener('pointerdown', e => { e.preventDefault(); syncTap(e.timeStamp || performance.now()); });
 document.getElementById('secList').addEventListener('pointerdown', e => { const b = e.target.closest('[data-sec]'); if(b){ e.preventDefault(); sectionNow(+b.dataset.sec); } });
 document.querySelectorAll('#dlgSync [data-o]').forEach(b => b.onclick = () => bumpOffset(parseInt(b.dataset.o)));
-document.getElementById('offReset').onclick = () => setOffset(0);
+document.getElementById('offReset').onclick = () => { setOffset(0); clearWarp(); };
 document.getElementById('btnAuto').onclick = async () => { document.getElementById('dlgSync').close(); if(clock.mode === 'playing' || clock.mode === 'countin') await pauseSong(); store.del('synced.' + G.songKey); autoSync(); };
 document.getElementById('btnSyncClose').onclick = () => document.getElementById('dlgSync').close();
 document.getElementById('btnCharts').onclick = openCharts;
