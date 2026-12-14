@@ -389,7 +389,11 @@ const clock = {
   },
   set(pos, ts){ this.base = pos; this.baseT = ts; },
 };
-function chartTimeAt(ts){ const p = clock.at(ts); return p === null ? null : p - syncOffset() - warpAt(p); }
+function chartTimeAt(ts){ const p = clock.at(ts); return p === null ? null : p - syncOffset() - warpEased(p); }
+// the drift correction glides toward its target (max ~90 ms per second) so notes never jump
+let wEase = null;
+function warpEased(p){ if(wEase === null || clock.mode !== 'playing') wEase = warpAt(p); return wEase; }
+function stepEase(dt){ const p = clock.at(performance.now()); if(p === null) return; if(wEase === null){ wEase = warpAt(p); return; } const d = warpAt(p) - wEase, max = 0.09 * dt; wEase += Math.max(-max, Math.min(max, d)); }
 // ---- stretch sync: drift corrections measured along the song, as [songPos, extra offset] anchors ----
 function warpAt(pos){
   const W = G.warp; if(!W || !W.length) return 0;
@@ -643,8 +647,8 @@ function sampleState(st){
   player.lastPos = st.position;
   const now = performance.now(), est = clock.at(now), err = st.position - est;
   diag.err = Math.round(err); diag.samples++;
-  if(Math.abs(err) > 300) clock.set(st.position, now);
-  else clock.set(est + err * 0.2, now);
+  if(Math.abs(err) > 300){ clock.set(st.position, now); clock.pend = 0; }
+  else clock.pend = (clock.pend || 0) * 0.5 + err * 0.5;
   if(cur.track && st.position > cur.track.duration - 400) songEnded();
 }
 function startPolling(){
@@ -1010,7 +1014,14 @@ function frame(){
   requestAnimationFrame(frame);
   if(!document.getElementById('play').classList.contains('on')) return;
   if(!W || cv.width === 0){ resize(); if(!W) return; }
-  const now = performance.now(), t = chartTimeAt(now);
+  const now = performance.now();
+  if(clock.mode === 'playing'){
+    const dt = Math.min(50, now - (G.lastFrame || now));
+    if(clock.pend){ const step = Math.max(-0.08 * dt, Math.min(0.08 * dt, clock.pend)); clock.base += step; clock.pend -= step; }
+    stepEase(dt);
+  }
+  G.lastFrame = now;
+  const t = chartTimeAt(now);
   if(t !== null && (clock.mode === 'playing') && !DR.on) sweepMisses(t - settings.latency);
   ctx.setTransform(DPR,0,0,DPR,0,0);
   ctx.fillStyle = '#0b0d12'; ctx.fillRect(0,0,W,H);
@@ -1355,11 +1366,13 @@ function estimateDrift(pos){
   const pres = envs.map(e => { const p = new Float64Array(N+1), q = new Float64Array(N+1); for(let k=0;k<N;k++){ p[k+1] = p[k] + e[k]; q[k+1] = q[k] + e[k]*e[k]; } return [p, q]; });
   const center = pos - 6000;
   const base = syncOffset(), L0 = base + warpAt(center);
-  const kick = G.notes.filter(n => n.voice === 'KK').map(n => n.time), other = G.notes.filter(n => n.voice !== 'KK').map(n => n.time);
+  const lo = a - L0 - 900, hi = pos - L0 + 900;
+  const near = G.notes.filter(n => n.time >= lo && n.time <= hi);
+  const kick = near.filter(n => n.voice === 'KK').map(n => n.time), other = near.filter(n => n.voice !== 'KK').map(n => n.time);
   const scores = [];
   // search both the offset at the window centre and how fast it is drifting across the window
-  for(let sl = -0.03; sl <= 0.0301; sl += 0.0025){
-    for(let L = L0 - 400; L <= L0 + 400; L += STEP){
+  for(let sl = -0.03; sl <= 0.0301; sl += 0.005){
+    for(let L = L0 - 350; L <= L0 + 350; L += STEP){
       const toK = t => { const p = t + L; return Math.round((p + sl * (p - center) - a) / STEP); };
       const kk = [...new Set(kick.map(toK).filter(k => k >= 30 && k < N - 10))].sort((x,y)=>x-y);
       const ko = [...new Set(other.map(toK).filter(k => k >= 30 && k < N - 10))].sort((x,y)=>x-y);
