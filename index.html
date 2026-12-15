@@ -142,7 +142,7 @@ input[type=range]{flex:1}
   </div>
 </section>
 
-<input type="file" id="file" accept=".sng,.chart,.mid,.midi" hidden>
+<input type="file" id="file" accept=".sng,.chart,.mid,.midi,.json" hidden>
 
 <!-- ============ SETTINGS ============ -->
 <dialog id="dlgSet"><div class="dlg">
@@ -1446,9 +1446,9 @@ const REC = {on:false, hits:[], overdub:false};
 function applyUserChart(rec){
   G.notes = rec.notes.map(([t, v]) => ({time: t, voice: v, lane: KIT.laneOfVoice[v], st: 0})).sort((a,b) => a.time - b.time);
   G.beats = []; G.sections = rec.sections || []; G.tempo0 = rec.bpm || 120; G.first = 0;
-  G.chart = {label: 'Your recording', user: true, diff: 'yours', count: G.notes.length};
+  G.chart = rec.ai ? {label: 'AI chart', ai: true, diff: 'ai', count: G.notes.length} : {label: 'Your recording', user: true, diff: 'yours', count: G.notes.length};
   G.songKey = 'usr:' + cur.track.id; G.songOffset = store.get('off2.' + G.songKey, 0); G.warp = store.get('warp.' + G.songKey, []);
-  resetScore(); setChip('chipChart', 'Your chart ✓', 'on');
+  resetScore(); setChip('chipChart', rec.ai ? 'AI chart ✓' : 'Your chart ✓', 'on');
 }
 async function startRecording(){
   if(!cur.track || cur.track.id === 'demo' || !player.p || player.p === demoPlayer || player.p === practicePlayer){ toast('Recording works with Spotify songs'); return; }
@@ -1472,7 +1472,7 @@ function beginRecording(overdub){
   startFrom(0);
 }
 function recordHit(voice, ts){
-  const pos = clock.at(ts); if(pos === null || pos < 0) return;
+  const pos = REC.overdub ? chartTimeAt(ts) : clock.at(ts); if(pos === null || pos < 0) return;
   REC.hits.push([Math.round(pos - settings.latency), voice]);
   updateRecCount();
 }
@@ -1491,10 +1491,11 @@ async function saveRecording(){
   // drop accidental double triggers: same drum within 35 ms
   const out = []; const last = {};
   for(const [t, v] of notes){ if(last[v] !== undefined && t - last[v] < 35) continue; last[v] = t; out.push([t, v]); }
-  await idb.set('user:' + id, {notes: out, at: Date.now(), name: cur.track.name});
+  const ai = !!(prev && prev.ai);
+  await idb.set('user:' + id, {notes: out, at: Date.now(), name: cur.track.name, ai});
   REC.hits = [];
-  applyUserChart({notes: out});
-  store.set('synced.usr:' + id, true);
+  applyUserChart({notes: out, ai});
+  if(!ai) store.set('synced.usr:' + id, true);
   clock.mode = 'ready'; clock.set(0, performance.now()); updateTransport();
   showCard({title:'Chart saved ✓', text:`${out.length} notes, locked to this exact recording. It loads automatically next time. Want to add another part on top? Tap ● Rec again.`, buttons:[['▶ Play it','start','bigplay primary']]});
 }
@@ -1677,7 +1678,7 @@ function goBack(){
 }
 function openCharts(){
   const list = document.getElementById('chartList');
-  const top = `<button data-rec="1"><b>● Record your own chart</b><br><small>Play it on your kit; your hits become the chart, locked to this recording</small></button>` + (G.chart && G.chart.user ? `<button data-rec="del">Delete my recording<br><small>Go back to the library chart</small></button>` : '');
+  const top = `<button data-rec="1"><b>● Record your own chart</b><br><small>Play it on your kit; your hits become the chart, locked to this recording</small></button>` + (G.chart && (G.chart.user || G.chart.ai) ? `<button data-rec="del">Delete ${G.chart.ai ? 'the AI chart' : 'my recording'}<br><small>Go back to the library chart</small></button>` : '');
   list.innerHTML = top + (cur.candidates.length ? cur.candidates.map((r,i) => `<button data-i="${i}">${esc(r.c.name||'?')} — ${esc(r.c.artist||'?')}<br><small>${r.c.charter ? 'by ' + esc(r.c.charter) + ' · ' : ''}${r.dl === null ? 'length unknown' : (r.dl < 2500 ? 'same length as your version ✓' : 'length differs by ' + Math.round(r.dl/1000) + 's')}${G.chart && G.chart.md5 === r.c.md5 ? ' · loaded' : ''}</small></button>`).join('') : '<div class="note">No library charts found for this song.</div>');
   document.getElementById('dlgCharts').showModal();
 }
@@ -1782,6 +1783,21 @@ document.getElementById('btnChartFile').onclick = () => { document.getElementByI
 document.getElementById('file').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if(!f) return;
   const buf = new Uint8Array(await f.arrayBuffer()), name = f.name.toLowerCase();
+  if(name.endsWith('.json')){
+    try {
+      const d = JSON.parse(new TextDecoder().decode(buf));
+      if(!d || !Array.isArray(d.notes) || !d.notes.length) throw new Error('no notes');
+      if(!cur.track || cur.track.id === 'demo'){ toast('Open the Spotify song first, then load the chart'); return; }
+      if(clock.mode === 'playing' || clock.mode === 'countin') await pauseSong();
+      const rec = {notes: d.notes, ai: true, name: d.title || f.name, at: Date.now()};
+      await idb.set('user:' + cur.track.id, rec);
+      store.set('synced.usr:' + cur.track.id, false); store.del && store.del('off2.usr:' + cur.track.id);
+      applyUserChart(rec); clock.mode = clock.mode === 'idle' ? 'ready' : clock.mode; clock.base = 0;
+      if(settings.autoSync) return autoSync();
+      readyCard();
+    } catch(err){ console.warn(err); setChip('chipChart', 'Chart failed', 'err'); toast('That file is not a DrumSync chart'); }
+    return;
+  }
   try {
     const cd = name.endsWith('.sng') ? await readSng(async (s, en) => buf.subarray(s, en)) : {bytes:buf, format: name.endsWith('.chart') ? 'chart' : 'mid', delay:0, mods:{}};
     const info = {label: f.name};
