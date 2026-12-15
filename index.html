@@ -119,6 +119,10 @@ input[type=range]{flex:1}
     <div id="countBig"></div>
     <div id="card"></div>
     <button id="syncfix" class="primary"></button>
+    <div id="recBar" style="display:none;position:absolute;left:8px;right:8px;top:8px;background:rgba(40,12,16,.96);border:1px solid #ff4d5e;border-radius:14px;padding:10px 12px;z-index:6;align-items:center;gap:10px;flex-wrap:wrap">
+      <div style="flex:1;min-width:180px"><b style="color:#ff6b78">● Recording</b> <span id="recCount" class="dim"></span><div class="dim" style="font-size:13px" id="recHint">Play the song on your kit. Every hit becomes a note.</div></div>
+      <button id="recStop" class="primary">Stop</button>
+    </div>
     <div id="dragBar" style="display:none;position:absolute;left:8px;right:8px;top:8px;background:rgba(21,25,34,.96);border:1px solid #ff9a3c;border-radius:14px;padding:10px 12px;z-index:6;align-items:center;gap:8px;flex-wrap:wrap">
       <div style="flex:1;min-width:180px"><b>Drag to sync</b><div class="dim" style="font-size:13px">Drag the notes up or down until they hit the line with the drums you hear.</div></div>
       <button data-dn="-50">−50</button><button data-dn="-10">−10</button><b id="dragOff" style="min-width:70px;text-align:center"></b><button data-dn="10">+10</button><button data-dn="50">+50</button>
@@ -131,6 +135,7 @@ input[type=range]{flex:1}
     <button id="btnSecBack" title="Back a section">⏮ Section</button>
     <button id="btnPP" class="primary">▶</button>
     <div class="spacer"></div>
+    <button id="btnRec" title="Record your own chart">● Rec</button>
     <button id="btnPractice">Practice</button>
     <button id="btnSync">Sync</button>
     <button id="btnSet2" class="ghost">⚙</button>
@@ -285,19 +290,46 @@ const LANE_DEFS = {
   RBG:{name:'Green', voices:['CR','TL'], w:1, color:'#3ddc84'},
 };
 // Kit presets: your physical pads, what each pad plays, default lane order and MIDI notes
+// Default note maps published by the makers (Roland TD-07/17/27 and VAD; Alesis Nitro); others use the General MIDI drum map.
+// Each preset says how many toms and crashes the kit has, so the pads and lanes match it.
+const NOTEMAP = {
+  // Roland V-Drums
+  roland: {KK:[36], SN:[38,40,37], HH:[46,26,42,22], T1:[48,50], T2:[45,47], T3:[43,58], T4:[41,39], C1:[49,55], C2:[57,52], C3:[], RD:[51,59,53]},
+  // General MIDI layout used by Alesis, Simmons, Yamaha and most others out of the box
+  gm:     {KK:[35,36], SN:[38,40,37], HH:[46,26,42,22], T1:[48,50], T2:[45,47], T3:[43,58], T4:[41,39], C1:[49,55], C2:[57,52], C3:[], RD:[51,59,53]},
+};
+function makeKit(name, toms, crashes, notes, tip){
+  const pads = [['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH']];
+  const tv = toms === 2 ? ['TH','TL'] : toms === 3 ? ['TH','TM','TL'] : toms === 4 ? ['TH','TM','TM','TL'] : ['TH','TH','TM','TM','TL'];
+  for(let i=0;i<toms;i++) pads.push(['T'+(i+1), i === toms-1 ? 'Tom '+(i+1)+' (floor)' : 'Tom '+(i+1), tv[i]]);
+  pads.push(['RD','Ride','RD']);
+  for(let i=0;i<crashes;i++) pads.push(['C'+(i+1), crashes === 1 ? 'Crash' : 'Crash '+(i+1), i === 1 ? 'C2' : 'CR']);
+  const map = {};
+  for(const [id] of pads){ for(const n of (notes[id] || [])) if(!(n in map)) map[n] = id; }
+  const lanes = ['SN','HH','T1', toms >= 4 ? 'T23' : 'T2', 'FT', 'RD', 'CR'].concat(crashes >= 2 ? ['C2'] : []);
+  if(toms === 2) lanes.splice(3, 1);
+  return {name, pads, lanes, map, tip};
+}
+const STRIKE_TIP = 'If the hi-hat acts oddly over USB, set HH Compatibility to External on the module. Tap Learn on any pad that lands in the wrong lane.';
+const GM_TIP = 'Uses the standard drum note numbers most kits send out of the box. If a pad lands in the wrong lane, tap Learn next to it and hit it.';
 const PRESETS = {
-  strike: { name:'Alesis Strike Pro SE', tip:'If the hi-hat acts oddly over USB, set HH Compatibility to External on the module.',
-    pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Tom 3','TM'],['T4','Tom 4 (floor)','TL'],['RD','Ride','RD'],['C1','Crash 1 (left)','CR'],['C2','Crash 2 (right of ride)','C2'],['C3','Crash 3 (far left)','CR']],
-    lanes:['SN','HH','T1','T23','FT','RD','CR','C2'],
-    map:{35:'KK',36:'KK',38:'SN',40:'SN',37:'SN',42:'HH',46:'HH',26:'HH',22:'HH',48:'T1',50:'T1',45:'T2',47:'T2',43:'T3',58:'T3',41:'T4',49:'C1',55:'C1',57:'C2',52:'C2',51:'RD',59:'RD',53:'RD'} },
-  std5: { name:'Standard 5-piece',
-    pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Floor tom','TL'],['RD','Ride','RD'],['C1','Crash','CR'],['C2','Crash 2','C2']],
-    lanes:['SN','HH','T1','T2','FT','RD','CR','C2'],
-    map:{35:'KK',36:'KK',38:'SN',40:'SN',37:'SN',42:'HH',46:'HH',26:'HH',22:'HH',48:'T1',50:'T1',45:'T2',47:'T2',41:'T3',43:'T3',58:'T3',49:'C1',55:'C1',57:'C2',52:'C2',51:'RD',59:'RD',53:'RD'} },
-  rb4: { name:'Rock Band 4-lane',
+  strike:   Object.assign(makeKit('Alesis Strike Pro SE (4 toms, 3 crashes)', 4, 3, NOTEMAP.gm, STRIKE_TIP), {pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Tom 3','TM'],['T4','Tom 4 (floor)','TL'],['RD','Ride','RD'],['C1','Crash 1 (left)','CR'],['C2','Crash 2 (right of ride)','C2'],['C3','Crash 3 (far left)','CR']]}),
+  strikeKit:makeKit('Alesis Strike Kit / Strata (4 toms, 2 crashes)', 4, 2, NOTEMAP.gm, STRIKE_TIP),
+  nitro:    makeKit('Alesis Nitro / Nitro Max / Debut (3 toms, 1 crash)', 3, 1, NOTEMAP.gm, GM_TIP),
+  surge:    makeKit('Alesis Surge / Command / Crimson (4 toms, 2 crashes)', 4, 2, NOTEMAP.gm, GM_TIP),
+  td02:     makeKit('Roland TD-02 / TD-1 (3 toms, 1 crash)', 3, 1, NOTEMAP.roland, 'Roland default note map.'),
+  td07:     makeKit('Roland TD-07 / TD-17 / VAD103 / VAD306 (3 toms, 2 crashes)', 3, 2, NOTEMAP.roland, 'Roland default note map.'),
+  td27:     makeKit('Roland TD-27 / TD-50 / VAD507 / VAD706 (4 toms, 2 crashes)', 4, 2, NOTEMAP.roland, 'Roland default note map.'),
+  dtx4:     makeKit('Yamaha DTX402 / DTX432 / DTX452 (3 toms, 1 crash)', 3, 1, NOTEMAP.gm, GM_TIP),
+  dtx6:     makeKit('Yamaha DTX6 / DTX8 / DTX10 (3 toms, 2 crashes)', 3, 2, NOTEMAP.gm, GM_TIP),
+  simmons:  makeKit('Simmons Titan 50 / 70, SD600 (3 toms, 2 crashes)', 3, 2, NOTEMAP.gm, GM_TIP),
+  efnote:   makeKit('EFNOTE 3 / 5 / 7 (3 toms, 2 crashes)', 3, 2, NOTEMAP.gm, GM_TIP),
+  std5:     makeKit('Other kit: 5-piece (3 toms, 2 crashes)', 3, 2, NOTEMAP.gm, GM_TIP),
+  std6:     makeKit('Other kit: 6-piece (4 toms, 2 crashes)', 4, 2, NOTEMAP.gm, GM_TIP),
+  rb4: { name:'Rock Band 4-lane view (any kit)',
     pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Floor tom','TL'],['RD','Ride','RD'],['C1','Crash','CR'],['C2','Crash 2','C2']],
     lanes:['RBR','RBY','RBB','RBG'],
-    map:{35:'KK',36:'KK',38:'SN',40:'SN',37:'SN',42:'HH',46:'HH',26:'HH',22:'HH',48:'T1',50:'T1',45:'T2',47:'T2',41:'T3',43:'T3',58:'T3',49:'C1',55:'C1',57:'C2',52:'C2',51:'RD',59:'RD',53:'RD'} },
+    map:{35:'KK',36:'KK',38:'SN',40:'SN',37:'SN',42:'HH',46:'HH',26:'HH',22:'HH',48:'T1',50:'T1',45:'T2',47:'T2',41:'T3',43:'T3',58:'T3',49:'C1',55:'C1',57:'C2',52:'C2',51:'RD',59:'RD',53:'RD'}, tip: GM_TIP },
 };
 const TOMS = ['TH','TM','TL'], CYMS = ['CR','RD','C2'];
 const PERFECT_MS = 45, GOOD_MS = 95;
@@ -354,6 +386,8 @@ const DEFAULTS = {clientId:'5795437591f847c094cb6e06126d3776', diff:'expert', sp
 const settings = Object.assign({}, DEFAULTS, store.get('settings', {}));
 if(!settings.clientId) settings.clientId = DEFAULTS.clientId;
 delete settings.midiMap;
+if(!settings.v4seen){ try { const o = JSON.parse(localStorage.getItem('ds.settings') || 'null'); if(o && o.migSnareLeft && settings.kitChosen === undefined) settings.kitChosen = true; } catch(e){} settings.v4seen = true; try { localStorage.setItem('ds.settings', JSON.stringify(settings)); } catch(e){} }
+if(!PRESETS[settings.kit]) settings.kit = 'strike';
 if(!settings.migSnareLeft){ for(const k of Object.keys(settings.laneOrders || {})){ const o = settings.laneOrders[k]; if(Array.isArray(o) && o.includes('SN')) settings.laneOrders[k] = ['SN'].concat(o.filter(x => x !== 'SN')); } settings.migSnareLeft = true; try { localStorage.setItem('ds.settings', JSON.stringify(settings)); } catch(e){} }
 function saveSettings(){ store.set('settings', settings); }
 
@@ -702,10 +736,10 @@ async function openSong(track){
   }
   if(!chartOk){
     setChip('chipChart', 'No chart', 'err');
-    showCard({title:'No drum chart for this one', text: cur.candidates.length ? 'The closest charts look like a different song. You can try one, or just jam along.' : 'Nobody has charted drums for this song yet. You can still jam along with the music.', buttons:[...(cur.candidates.length?[['Pick a chart','charts']]:[]),['Jam without chart','start'],['‹ Songs','back']]});
+    showCard({title:'No drum chart for this one', text: cur.candidates.length ? 'The closest charts look like a different song. You can try one, or just jam along.' : 'Nobody has charted drums for this song yet. You can still jam along with the music.', buttons:[['● Record your own chart','recnew','primary'],...(cur.candidates.length?[['Pick a chart','charts']]:[]),['Jam without chart','start'],['‹ Songs','back']]});
     return;
   }
-  if(settings.autoSync && !store.get('synced.' + G.songKey, false) && store.get('off2.' + G.songKey, null) === null) return autoSync();
+  if(settings.autoSync && !(G.chart && G.chart.user) && !store.get('synced.' + G.songKey, false) && store.get('off2.' + G.songKey, null) === null) return autoSync();
   readyCard();
 }
 function readyCard(){
@@ -713,6 +747,9 @@ function readyCard(){
   showCard({title: G.chart.diff ? cap(G.chart.diff) + ' drums ready' : 'Ready', text: 'Hit the snare twice, or tap play. ' + (settings.countin ? 'You’ll get a ' + settings.countin + '-click count-in.' : '') + (synced ? '' : ' First time? If it’s off, use Sync once and it’ll remember.'), buttons:[['▶ Play','start','bigplay primary']]});
 }
 async function findChart(track, my){
+  const mine = await idb.get('user:' + track.id);
+  if(my !== cur.token) return false;
+  if(mine && mine.notes && mine.notes.length && !cur.preferLibrary){ applyUserChart(mine); return true; }
   const key = CACHE_V + 'sp:' + track.id;
   const cached = await idb.get(key);
   if(my !== cur.token) return false;
@@ -850,6 +887,7 @@ async function sectionBack(){
   startFrom(from);
 }
 function songEnded(){
+  if(REC.on){ REC.on = false; document.getElementById('recBar').style.display = 'none'; clock.mode = 'ended'; stopPolling(); updateTransport(); if(REC.hits.length){ showCard({title:'Save your chart?', text:`You played ${REC.hits.length} hits. Save them as the chart for this song?`, buttons:[['Save','recsave','primary'],['Discard','recdiscard']]}); return; } }
   stopListening();
   if(LS.covered && cur.track && LS.covered > cur.track.duration * 0.6) store.set('warpDone.' + G.songKey, true);
   if(clock.mode === 'ended') return;
@@ -903,6 +941,7 @@ function padHit(padId, ts){
     lastSnare = ts; return;
   }
   if(clock.mode !== 'playing' && clock.mode !== 'countin') return;
+  if(REC.on){ recordHit(pad.voice, ts); if(!REC.overdub) return; }
   const t = chartTimeAt(ts); if(t === null || !G.notes.length) return;
   const th = t - settings.latency * clock.rate;
   const acc = padAccepts(padId), ok = v => acc.includes(v);
@@ -1121,6 +1160,10 @@ async function selectTab(name){
     body.innerHTML = `<div class="empty"><p>${sp.tok ? 'DrumSync now plays songs itself, so Spotify needs to give it a couple more permissions.' : 'Connect your Spotify Premium account to pick songs.'}</p><button class="primary" data-act="connect">Connect Spotify</button><p style="margin-top:18px"><button data-act="demo">Try the demo groove</button></p></div>`;
     return;
   }
+  if(!settings.kitChosen){
+    body.innerHTML = `<div class="empty" style="text-align:left;max-width:520px;margin:0 auto"><h2 style="margin:0 0 6px;color:var(--text)">Which drum kit do you have?</h2><p>Pick yours and your pads are set up automatically. You can change it later in ⚙ Settings.</p><div class="list">${Object.entries(PRESETS).map(([k,p]) => `<button data-kit="${k}">${esc(p.name)}</button>`).join('')}</div></div>`;
+    return;
+  }
   if(name === 'recent'){
     const r = store.get('recent', []);
     body.innerHTML = (r.length ? renderTracks(r) : '<div class="empty">Songs you play show up here.<br><br>Pick from Playlists, Liked songs or Search.</div>') + '<div style="text-align:center;margin:16px"><button data-act="demo">Demo groove (no Spotify)</button></div>';
@@ -1171,6 +1214,7 @@ document.getElementById('libBody').addEventListener('click', e => {
   if(pl){ pageState = null; tab = 'playlist'; const hdr = `<div class="crumb"><button data-tab-back="playlists">‹ Playlists</button><b>${esc(pl.dataset.name)}</b></div>`; document.getElementById('libBody').innerHTML = hdr + '<div class="empty">Loading…</div>'; loadPaged('/playlists/' + encodeURIComponent(pl.dataset.pl) + '/items?limit=50', 'playlist', hdr); return; }
   const back = e.target.closest('[data-tab-back]'); if(back){ selectTab(back.dataset.tabBack); return; }
   const more = e.target.closest('[data-more]'); if(more && pageState && pageState.next){ more.textContent = 'Loading…'; loadPaged(pageState.next, pageState.forTab, pageState.header); return; }
+  const kb = e.target.closest('[data-kit]'); if(kb){ settings.kit = kb.dataset.kit; settings.kitChosen = true; saveSettings(); rebuildKit(); renderPads(); selectTab(tab && tab !== 'playlist' ? tab : 'recent'); return; }
   const act = e.target.closest('[data-act]'); if(act){ if(act.dataset.act === 'connect') sp.login(); if(act.dataset.act === 'demo') openDemo(); }
 });
 document.getElementById('libBody').addEventListener('submit', e => { e.preventDefault(); const q = document.getElementById('sq').value.trim(); if(q) doSearch(q); });
@@ -1397,6 +1441,71 @@ function estimateDrift(pos){
   diag.warp = Math.round(d);
 }
 
+// ================= record mode: your playing becomes the chart =================
+const REC = {on:false, hits:[], overdub:false};
+function applyUserChart(rec){
+  G.notes = rec.notes.map(([t, v]) => ({time: t, voice: v, lane: KIT.laneOfVoice[v], st: 0})).sort((a,b) => a.time - b.time);
+  G.beats = []; G.sections = rec.sections || []; G.tempo0 = rec.bpm || 120; G.first = 0;
+  G.chart = {label: 'Your recording', user: true, diff: 'yours', count: G.notes.length};
+  G.songKey = 'usr:' + cur.track.id; G.songOffset = store.get('off2.' + G.songKey, 0); G.warp = store.get('warp.' + G.songKey, []);
+  resetScore(); setChip('chipChart', 'Your chart ✓', 'on');
+}
+async function startRecording(){
+  if(!cur.track || cur.track.id === 'demo' || !player.p || player.p === demoPlayer || player.p === practicePlayer){ toast('Recording works with Spotify songs'); return; }
+  if(clock.mode === 'playing' || clock.mode === 'countin') await pauseSong();
+  const mine = await idb.get('user:' + cur.track.id);
+  REC.overdub = false;
+  if(mine && mine.notes && mine.notes.length){
+    showCard({title:'You already recorded this song', text:`Your chart has ${mine.notes.length} notes. Add to it (play another part on top, like cymbals after kick and snare), or start over?`, buttons:[['Add to it','recadd','primary'],['Start over','recnew'],['Cancel','dismiss']]});
+    return;
+  }
+  beginRecording(false);
+}
+function beginRecording(overdub){
+  hideCard();
+  REC.on = true; REC.hits = []; REC.overdub = overdub;
+  if(!overdub){ G.notes = []; G.sections = G.sections || []; }
+  document.getElementById('recBar').style.display = 'flex';
+  document.getElementById('recHint').textContent = overdub ? 'Your chart is shown as a guide. Play the new part; it gets added on top.' : 'Play the song on your kit. Every hit becomes a note.';
+  updateRecCount();
+  clock.mode = ['ready','paused','ended'].includes(clock.mode) ? clock.mode : 'ready';
+  startFrom(0);
+}
+function recordHit(voice, ts){
+  const pos = clock.at(ts); if(pos === null || pos < 0) return;
+  REC.hits.push([Math.round(pos - settings.latency), voice]);
+  updateRecCount();
+}
+function updateRecCount(){ document.getElementById('recCount').textContent = REC.hits.length + ' hits'; }
+async function stopRecording(){
+  if(!REC.on) return;
+  if(clock.mode === 'playing' || clock.mode === 'countin') await pauseSong();
+  REC.on = false; document.getElementById('recBar').style.display = 'none';
+  if(!REC.hits.length){ toast('Nothing recorded'); return; }
+  showCard({title:'Save your chart?', text:`You played ${REC.hits.length} hits. Save them as the chart for this song?`, buttons:[['Save','recsave','primary'],['Discard','recdiscard']]});
+}
+async function saveRecording(){
+  const id = cur.track.id, prev = REC.overdub ? await idb.get('user:' + id) : null;
+  let notes = (prev && prev.notes ? prev.notes : []).concat(REC.hits);
+  notes.sort((a,b) => a[0] - b[0]);
+  // drop accidental double triggers: same drum within 35 ms
+  const out = []; const last = {};
+  for(const [t, v] of notes){ if(last[v] !== undefined && t - last[v] < 35) continue; last[v] = t; out.push([t, v]); }
+  await idb.set('user:' + id, {notes: out, at: Date.now(), name: cur.track.name});
+  REC.hits = [];
+  applyUserChart({notes: out});
+  store.set('synced.usr:' + id, true);
+  clock.mode = 'ready'; clock.set(0, performance.now()); updateTransport();
+  showCard({title:'Chart saved ✓', text:`${out.length} notes, locked to this exact recording. It loads automatically next time. Want to add another part on top? Tap ● Rec again.`, buttons:[['▶ Play it','start','bigplay primary']]});
+}
+async function deleteRecording(){
+  if(!cur.track) return;
+  await idb.set('user:' + cur.track.id, {notes: []});
+  toast('Your recording was deleted'); cur.preferLibrary = true; openSong(cur.track);
+}
+document.getElementById('btnRec').onclick = startRecording;
+document.getElementById('recStop').onclick = stopRecording;
+
 // ================= drag to sync =================
 const DR = {on:false, y0:0, off0:0, active:false};
 function pxPerMs(){ const hitY = H * 0.84, look = 2400 / settings.speed; return (hitY - 10) / look; }
@@ -1547,6 +1656,10 @@ document.getElementById('card').addEventListener('click', e => {
   if(a === 'charts') openCharts();
   if(a === 'retry' && cur.track) openSong(cur.track);
   if(a === 'dismiss') hideCard();
+  if(a === 'recadd'){ idb.get('user:' + cur.track.id).then(m => { if(m) applyUserChart(m); beginRecording(true); }); }
+  if(a === 'recnew') beginRecording(false);
+  if(a === 'recsave') saveRecording();
+  if(a === 'recdiscard'){ REC.hits = []; hideCard(); cur.preferLibrary = false; openSong(cur.track); }
   if(a === 'skipsync' && syncRun) syncRun.abort = true;
   if(a === 'resync'){ store.del('synced.' + G.songKey); clearWarp(); autoSync(); }
   if(a === 'useversion' && cur.versionCand) useCandidate(cur.versionCand);
@@ -1554,6 +1667,8 @@ document.getElementById('card').addEventListener('click', e => {
   if(a === 'withsong'){ hideCard(); const from = P.a + syncOffset(); stopPractice(); hideCard(); clock.mode = 'paused'; clock.set(from, performance.now()); startFrom(from); }
 });
 function goBack(){
+  if(REC.on){ REC.on = false; REC.hits = []; document.getElementById('recBar').style.display = 'none'; }
+  cur.preferLibrary = false;
   if(DR.on){ DR.on = false; document.getElementById('dragBar').style.display = 'none'; }
   if(P.on){ clearInterval(P.timer); P.on = false; player.p = P.saved; clock.rate = 1; markPractice(); }
   stopSong();
@@ -1562,7 +1677,8 @@ function goBack(){
 }
 function openCharts(){
   const list = document.getElementById('chartList');
-  list.innerHTML = cur.candidates.length ? cur.candidates.map((r,i) => `<button data-i="${i}">${esc(r.c.name||'?')} — ${esc(r.c.artist||'?')}<br><small>${r.c.charter ? 'by ' + esc(r.c.charter) + ' · ' : ''}${r.dl === null ? 'length unknown' : (r.dl < 2500 ? 'same length as your version ✓' : 'length differs by ' + Math.round(r.dl/1000) + 's')}${G.chart && G.chart.md5 === r.c.md5 ? ' · loaded' : ''}</small></button>`).join('') : '<div class="note">No other charts found for this song.</div>';
+  const top = `<button data-rec="1"><b>● Record your own chart</b><br><small>Play it on your kit; your hits become the chart, locked to this recording</small></button>` + (G.chart && G.chart.user ? `<button data-rec="del">Delete my recording<br><small>Go back to the library chart</small></button>` : '');
+  list.innerHTML = top + (cur.candidates.length ? cur.candidates.map((r,i) => `<button data-i="${i}">${esc(r.c.name||'?')} — ${esc(r.c.artist||'?')}<br><small>${r.c.charter ? 'by ' + esc(r.c.charter) + ' · ' : ''}${r.dl === null ? 'length unknown' : (r.dl < 2500 ? 'same length as your version ✓' : 'length differs by ' + Math.round(r.dl/1000) + 's')}${G.chart && G.chart.md5 === r.c.md5 ? ' · loaded' : ''}</small></button>`).join('') : '<div class="note">No library charts found for this song.</div>');
   document.getElementById('dlgCharts').showModal();
 }
 async function useCandidate(r){
@@ -1576,7 +1692,10 @@ async function useCandidate(r){
     setOffset(0); clock.mode = clock.mode === 'idle' ? 'ready' : clock.mode; clock.base = 0; readyCard();
   } catch(e){ setChip('chipChart', 'Chart failed', 'err'); }
 }
-document.getElementById('chartList').addEventListener('click', e => { const b = e.target.closest('button'); if(b) useCandidate(cur.candidates[+b.dataset.i]); });
+document.getElementById('chartList').addEventListener('click', e => { const b = e.target.closest('button'); if(!b) return;
+  if(b.dataset.rec === '1'){ document.getElementById('dlgCharts').close(); startRecording(); return; }
+  if(b.dataset.rec === 'del'){ document.getElementById('dlgCharts').close(); deleteRecording(); return; }
+  cur.preferLibrary = true; G.songKey = 'sp:' + cur.track.id; useCandidate(cur.candidates[+b.dataset.i]); });
 
 // ================= settings UI =================
 function openSettings(){
@@ -1620,7 +1739,7 @@ function moveLane(i, d){
   settings.laneOrders = Object.assign({}, settings.laneOrders, {[settings.kit]: order}); saveSettings(); rebuildKit(); renderMap(); renderPads();
 }
 document.getElementById('laneOrder').addEventListener('click', e => { const b = e.target.closest('[data-mv]'); if(b) moveLane(+b.dataset.mv, +b.dataset.d); });
-document.getElementById('kitSel').addEventListener('change', e => { settings.kit = e.target.value; saveSettings(); rebuildKit(); renderMap(); renderPads(); });
+document.getElementById('kitSel').addEventListener('change', e => { settings.kit = e.target.value; settings.kitChosen = true; saveSettings(); rebuildKit(); renderMap(); renderPads(); });
 document.getElementById('btnOrderReset').onclick = () => { const o = Object.assign({}, settings.laneOrders); delete o[settings.kit]; settings.laneOrders = o; saveSettings(); rebuildKit(); renderMap(); };
 document.getElementById('map').addEventListener('click', e => { const id = e.target.dataset.learn; if(id){ learning = learning === id ? null : id; renderMap(); } });
 document.getElementById('btnMapReset').onclick = () => { const m = Object.assign({}, settings.kitMaps); delete m[settings.kit]; settings.kitMaps = m; saveSettings(); renderMap(); };
