@@ -98,6 +98,7 @@ input[type=range]{flex:1}
     <button data-tab="playlists">Playlists</button>
     <button data-tab="liked">Liked songs</button>
     <button data-tab="search">Search</button>
+    <button data-tab="files">My files</button>
   </div>
   <div id="libBody"></div>
 </section>
@@ -143,6 +144,7 @@ input[type=range]{flex:1}
 </section>
 
 <input type="file" id="file" accept=".sng,.chart,.mid,.midi,.json" hidden>
+<input type="file" id="audioFile" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac" hidden>
 
 <!-- ============ SETTINGS ============ -->
 <dialog id="dlgSet"><div class="dlg">
@@ -744,7 +746,7 @@ async function openSong(track){
 }
 function readyCard(){
   const synced = store.get('off2.' + G.songKey, null) !== null;
-  showCard({title: G.chart.diff ? cap(G.chart.diff) + ' drums ready' : 'Ready', text: 'Hit the snare twice, or tap play. ' + (settings.countin ? 'You’ll get a ' + settings.countin + '-click count-in.' : '') + (synced ? '' : ' First time? If it’s off, use Sync once and it’ll remember.'), buttons:[['▶ Play','start','bigplay primary']]});
+  showCard({title: G.chart.ai ? 'AI chart ready' : G.chart.user ? 'Your chart is ready' : G.chart.diff ? cap(G.chart.diff) + ' drums ready' : 'Ready', text: 'Hit the snare twice, or tap play. ' + (settings.countin ? 'You’ll get a ' + settings.countin + '-click count-in.' : '') + (synced ? '' : ' First time? If it’s off, use Sync once and it’ll remember.'), buttons:[['▶ Play','start','bigplay primary']]});
 }
 async function findChart(track, my){
   const mine = await idb.get('user:' + track.id);
@@ -844,7 +846,7 @@ async function startFrom(from){
   clock.hold = false;
   player.lastPos = null;
   clock.set(startPos, performance.now()); clock.mode = 'playing'; updateTransport();
-  if(isReal) startListening();
+  if(isReal && player.p !== filePlayer) startListening();
   startPolling(); keepAwake();
 }
 function showCount(n, beatMs){
@@ -1156,6 +1158,7 @@ async function selectTab(name){
   tab = name; store.set('tab', name);
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('sel', b.dataset.tab === name));
   const body = document.getElementById('libBody');
+  if(name === 'files'){ renderFiles(body); return; }
   if(!sp.tok || !sp.hasScopes()){
     body.innerHTML = `<div class="empty"><p>${sp.tok ? 'DrumSync now plays songs itself, so Spotify needs to give it a couple more permissions.' : 'Connect your Spotify Premium account to pick songs.'}</p><button class="primary" data-act="connect">Connect Spotify</button><p style="margin-top:18px"><button data-act="demo">Try the demo groove</button></p></div>`;
     return;
@@ -1215,7 +1218,8 @@ document.getElementById('libBody').addEventListener('click', e => {
   const back = e.target.closest('[data-tab-back]'); if(back){ selectTab(back.dataset.tabBack); return; }
   const more = e.target.closest('[data-more]'); if(more && pageState && pageState.next){ more.textContent = 'Loading…'; loadPaged(pageState.next, pageState.forTab, pageState.header); return; }
   const kb = e.target.closest('[data-kit]'); if(kb){ settings.kit = kb.dataset.kit; settings.kitChosen = true; saveSettings(); rebuildKit(); renderPads(); selectTab(tab && tab !== 'playlist' ? tab : 'recent'); return; }
-  const act = e.target.closest('[data-act]'); if(act){ if(act.dataset.act === 'connect') sp.login(); if(act.dataset.act === 'demo') openDemo(); }
+  const act = e.target.closest('[data-act]'); if(act){ if(act.dataset.act === 'connect') sp.login(); if(act.dataset.act === 'demo') openDemo(); if(act.dataset.act === 'addfile') document.getElementById('audioFile').click(); }
+  const fb = e.target.closest('[data-file]'); if(fb){ if(fb.dataset.del){ delFile(fb.dataset.file); } else openFileSong(fb.dataset.file); return; }
 });
 document.getElementById('libBody').addEventListener('submit', e => { e.preventDefault(); const q = document.getElementById('sq').value.trim(); if(q) doSearch(q); });
 
@@ -1254,6 +1258,55 @@ function openDemo(){
   clock.mode = 'ready'; clock.set(0, performance.now()); updateTransport(); readyCard();
 }
 
+// ================= songs from your own audio files (no Spotify needed) =================
+const filePlayer = {
+  el: null, url: null,
+  load(blob){ this.stop(); this.url = URL.createObjectURL(blob); this.el = new Audio(this.url); this.el.preload = 'auto'; this.el.volume = settings.vol; this.el.onended = () => { if(clock.mode === 'playing') songEnded(); }; },
+  stop(){ if(this.el){ this.el.pause(); this.el.src = ''; } if(this.url) URL.revokeObjectURL(this.url); this.el = null; this.url = null; },
+  async resume(){ if(this.el){ this.el.playbackRate = clock.rate || 1; await this.el.play(); } },
+  async pause(){ if(this.el) this.el.pause(); },
+  async seek(ms){ if(this.el) this.el.currentTime = Math.max(0, ms / 1000); },
+  async getCurrentState(){ return this.el ? {position: this.el.currentTime * 1000, paused: this.el.paused, duration: (this.el.duration || 0) * 1000} : null; },
+  async setVolume(v){ if(this.el) this.el.volume = v; },
+};
+async function renderFiles(body){
+  const m = await idb.get('filelist') || {};
+  const items = Object.entries(m).sort((a,b) => b[1].at - a[1].at);
+  body.innerHTML = `<div class="empty" style="text-align:left;max-width:560px;margin:0 auto"><h2 style="margin:0 0 6px;color:var(--text)">Songs from your own files</h2><p>For songs that aren't on Spotify. Pick an audio file (MP3 and so on), then load its chart. The song plays right here, no Spotify needed.</p><p><button class="primary" data-act="addfile">+ Add a song file</button></p><div class="list">${items.map(([id, f]) => `<div style="display:flex;gap:8px"><button style="flex:1" data-file="${esc(id)}">${esc(f.name)}<br><small>${f.chart ? 'chart loaded ✓' : 'no chart yet'}</small></button><button data-file="${esc(id)}" data-del="1" title="Remove">✕</button></div>`).join('')}</div></div>`;
+}
+document.getElementById('audioFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if(!f) return;
+  const id = 'file:' + f.name.replace(/[^\w.-]+/g, '_') + ':' + f.size;
+  try { await idb.set('audio:' + id, f); } catch(err){ toast('Could not save that file'); return; }
+  const m = await idb.get('filelist') || {};
+  m[id] = {name: f.name.replace(/\.[^.]+$/, '').replace(/_/g, ' '), at: Date.now(), chart: !!(m[id] && m[id].chart)};
+  await idb.set('filelist', m);
+  openFileSong(id);
+};
+async function delFile(id){
+  const m = await idb.get('filelist') || {}; delete m[id]; await idb.set('filelist', m);
+  await idb.set('audio:' + id, null); await idb.set('user:' + id, {notes: []}); selectTab('files');
+}
+async function openFileSong(id){
+  ensureAudio(); stopSong();
+  const blob = await idb.get('audio:' + id), m = await idb.get('filelist') || {}, info = m[id] || {name: 'Song'};
+  if(!blob){ toast('That file is gone, add it again'); return; }
+  if(player.p !== filePlayer){ player.saved = player.p; player.p = filePlayer; }
+  filePlayer.load(blob);
+  await new Promise(r => { const el = filePlayer.el; if(el.readyState >= 1) return r(); el.onloadedmetadata = r; setTimeout(r, 3000); });
+  cur.track = {id, file: true, uri: id, name: info.name, artists: ['Your file'], duration: Math.round((filePlayer.el.duration || 0) * 1000)}; cur.token++;
+  cur.candidates = [];
+  show('play'); document.getElementById('pTitle').textContent = info.name; document.getElementById('pSub').textContent = 'Your file · no Spotify needed';
+  const mine = await idb.get('user:' + id);
+  clock.set(0, performance.now()); clock.mode = 'ready';
+  if(mine && mine.notes && mine.notes.length){ applyUserChart(mine); updateTransport(); readyCard(); }
+  else {
+    G.notes = []; G.beats = []; G.sections = []; G.chart = null; G.songKey = 'usr:' + id; G.songOffset = 0; G.warp = []; resetScore(); updateTransport();
+    setChip('chipChart', 'No chart', 'err');
+    showCard({title:'Now load the chart', text:'Pick the chart file for this song (the .json from Claude, or a .chart / .mid / .sng).', buttons:[['Load chart file','loadfilechart','primary'],['● Record your own chart','recnew'],['Jam without chart','start']]});
+  }
+}
+
 // ================= auto-sync (listens with the mic) =================
 let syncRun = null;
 function lengthGuess(){
@@ -1262,7 +1315,7 @@ function lengthGuess(){
   return Math.abs(d) <= 8000 ? -Math.round(d) : 0;   // charter's audio usually has extra silence up front
 }
 async function autoSync(){
-  if(!G.notes.length || !player.p || player.p === demoPlayer || player.p === practicePlayer) return readyCard();
+  if(!G.notes.length || !player.p || player.p === demoPlayer || player.p === practicePlayer || player.p === filePlayer) return readyCard();
   const my = cur.token;
   const run = syncRun = {abort:false};
   showCard({title:'Syncing this song…', text:'Listening through your mic for about 20 seconds. Keep the music coming out of a speaker so the phone can hear it.', buttons:[['Skip','skipsync']]});
@@ -1451,7 +1504,7 @@ function applyUserChart(rec){
   resetScore(); setChip('chipChart', rec.ai ? 'AI chart ✓' : 'Your chart ✓', 'on');
 }
 async function startRecording(){
-  if(!cur.track || cur.track.id === 'demo' || !player.p || player.p === demoPlayer || player.p === practicePlayer){ toast('Recording works with Spotify songs'); return; }
+  if(!cur.track || cur.track.id === 'demo' || !player.p || player.p === demoPlayer || player.p === practicePlayer){ toast('Open a song first'); return; }
   if(clock.mode === 'playing' || clock.mode === 'countin') await pauseSong();
   const mine = await idb.get('user:' + cur.track.id);
   REC.overdub = false;
@@ -1657,6 +1710,7 @@ document.getElementById('card').addEventListener('click', e => {
   if(a === 'charts') openCharts();
   if(a === 'retry' && cur.track) openSong(cur.track);
   if(a === 'dismiss') hideCard();
+  if(a === 'loadfilechart'){ hideCard(); document.getElementById('file').click(); }
   if(a === 'recadd'){ idb.get('user:' + cur.track.id).then(m => { if(m) applyUserChart(m); beginRecording(true); }); }
   if(a === 'recnew') beginRecording(false);
   if(a === 'recsave') saveRecording();
@@ -1674,6 +1728,7 @@ function goBack(){
   if(P.on){ clearInterval(P.timer); P.on = false; player.p = P.saved; clock.rate = 1; markPractice(); }
   stopSong();
   if(player.p === demoPlayer){ player.p = player.saved || null; clearInterval(demoTimer); }
+  if(player.p === filePlayer){ filePlayer.stop(); player.p = player.saved || null; }
   hideCard(); show('lib'); selectTab(tab && tab !== 'playlist' ? tab : 'recent');
 }
 function openCharts(){
@@ -1787,13 +1842,14 @@ document.getElementById('file').onchange = async e => {
     try {
       const d = JSON.parse(new TextDecoder().decode(buf));
       if(!d || !Array.isArray(d.notes) || !d.notes.length) throw new Error('no notes');
-      if(!cur.track || cur.track.id === 'demo'){ toast('Open the Spotify song first, then load the chart'); return; }
+      if(!cur.track || cur.track.id === 'demo'){ toast('Open the song first, then load the chart'); return; }
       if(clock.mode === 'playing' || clock.mode === 'countin') await pauseSong();
       const rec = {notes: d.notes, ai: true, name: d.title || f.name, at: Date.now()};
       await idb.set('user:' + cur.track.id, rec);
       store.set('synced.usr:' + cur.track.id, false); store.del && store.del('off2.usr:' + cur.track.id);
       applyUserChart(rec); clock.mode = clock.mode === 'idle' ? 'ready' : clock.mode; clock.base = 0;
-      if(settings.autoSync) return autoSync();
+      if(cur.track.file){ const m = await idb.get('filelist') || {}; if(m[cur.track.id]){ m[cur.track.id].chart = true; await idb.set('filelist', m); } }
+      if(settings.autoSync && !cur.track.file) return autoSync();
       readyCard();
     } catch(err){ console.warn(err); setChip('chipChart', 'Chart failed', 'err'); toast('That file is not a DrumSync chart'); }
     return;
