@@ -94,6 +94,7 @@ input[type=range]{flex:1}
     <button id="btnSet1" class="ghost">⚙</button>
   </header>
   <div class="tabs" id="tabs">
+    <button data-tab="lessons">🥁 Lessons</button>
     <button data-tab="recent">Recent</button>
     <button data-tab="playlists">Playlists</button>
     <button data-tab="liked">Liked songs</button>
@@ -892,7 +893,9 @@ async function sectionBack(){
   if(P.on && P.loop){ const part = partAt(target); P.a = part.a; P.b = part.b; P.name = part.name; toast('Looping ' + part.name); }
   startFrom(from);
 }
+function flushPlay(){ if(G.playMs > 0){ addPractice(G.playMs); G.playMs = 0; } }
 function songEnded(){
+  flushPlay();
   if(REC.on){ REC.on = false; document.getElementById('recBar').style.display = 'none'; clock.mode = 'ended'; stopPolling(); updateTransport(); if(REC.hits.length){ showCard({title:'Save your chart?', text:`You played ${REC.hits.length} hits. Save them as the chart for this song?`, buttons:[['Save','recsave','primary'],['Discard','recdiscard']]}); return; } }
   stopListening();
   if(LS.covered && cur.track && LS.covered > cur.track.duration * 0.6) store.set('warpDone.' + G.songKey, true);
@@ -936,10 +939,11 @@ function onMidi(e){
   if(learning){ const m = Object.assign({}, kitMap()); m[note] = learning; settings.kitMaps = Object.assign({}, settings.kitMaps, {[settings.kit]: m}); learning = null; saveSettings(); renderMap(); return; }
   if(document.getElementById('dlgSync').open){ syncTap(e.timeStamp || performance.now()); return; }
   const pad = kitMap()[note];
-  if(pad) padHit(pad, e.timeStamp || performance.now());
+  if(pad) padHit(pad, e.timeStamp || performance.now(), vel);
 }
-function padHit(padId, ts){
+function padHit(padId, ts, vel){
   const pad = KIT.pads[padId]; if(!pad) return;
+  if(typeof CAL !== 'undefined' && CAL.on){ CAL.taps.push(ts); G.flashes.L0 = performance.now(); return; }
   if(pad.voice === 'KK') G.flashes.KK = performance.now();
   else { const li = KIT.laneOfVoice[pad.voice]; if(li !== undefined) G.flashes['L' + li] = performance.now(); }
   // kit control: two snare hits while stopped = play
@@ -967,13 +971,14 @@ function padHit(padId, ts){
   G.score += (perfect ? 100 : 50) * Math.min(4, 1 + Math.floor(G.combo / 10));
   G.popups.push({lane:n.voice === 'KK' ? -1 : n.lane, text: perfect ? (EGG.cowbell ? (Math.random() < .5 ? 'COWBELL!' : 'MORE COWBELL') : 'PERFECT') : (th < n.time ? 'EARLY' : 'LATE'), color: perfect ? '#3ddc84' : '#ffd23f', at: performance.now()});
   eggHit(pad);
+  if(G.chart && G.chart.lesson){ lessonHit(n, th - n.time, vel); updateHud(); return; }
   G.deltas.push(th - n.time); if(G.deltas.length > 32) G.deltas.shift();
   checkSync(); updateHud();
 }
 // ---- sync while you play: kick and snare hits that land the same distance from the chart every time ----
 function calibrate(voice, th){
   if(voice !== 'KK' && voice !== 'SN') return;
-  if(clock.mode !== 'playing' || P.on || player.p === demoPlayer) return;
+  if(clock.mode !== 'playing' || P.on || player.p === demoPlayer || player.p === lessonPlayer) return;
   // nearest and second-nearest chart notes of this drum
   let best = null, second = null;
   const lo = lowerBound(th - 900);
@@ -1080,6 +1085,7 @@ function frame(){
   const now = performance.now();
   if(clock.mode === 'playing'){
     const dt = Math.min(50, now - (G.lastFrame || now));
+    if(!(G.chart && G.chart.lesson)) G.playMs = (G.playMs || 0) + dt;
     if(clock.pend){ const step = Math.max(-0.08 * dt, Math.min(0.08 * dt, clock.pend)); clock.base += step; clock.pend -= step; }
     stepEase(dt);
   }
@@ -1137,9 +1143,13 @@ function frame(){
       if(n.lane === undefined) continue;
       const V = VOICES[n.voice], L = LX[n.lane], cx = L.cx, w = L.w, nh = Math.min(w*0.3, 26);
       ctx.fillStyle = missed ? '#3a3f4b' : V.color;
+      if(n.acc === -1 && !missed) ctx.globalAlpha = 0.45;
       if(V.cym){ ctx.beginPath(); ctx.ellipse(cx, y, w*0.38, nh*0.55, 0, 0, Math.PI*2); ctx.fill(); }
       else { roundRect(cx - w*0.38, y - nh/2, w*0.76, nh, 6); ctx.fill(); }
-      if(!missed && nh >= 14){ ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.font = '900 ' + Math.round(Math.min(nh*0.75, 17) * (V.letter.length > 1 ? 0.8 : 1)) + 'px system-ui'; ctx.textAlign = 'center'; ctx.fillText(V.letter, cx, y + 1); }
+      ctx.globalAlpha = 1;
+      if(n.acc === 1 && !missed){ ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke(); }
+      const lab = n.stick || V.letter;
+      if(!missed && nh >= 14){ ctx.fillStyle = 'rgba(0,0,0,.72)'; ctx.font = '900 ' + Math.round(Math.min(nh*0.75, 17) * (lab.length > 1 ? 0.8 : 1)) + 'px system-ui'; ctx.textAlign = 'center'; ctx.fillText(lab, cx, y + 1); }
     }
   }
   ctx.textBaseline = 'alphabetic';
@@ -1163,14 +1173,15 @@ function updatePos(t){
 
 // ================= library UI =================
 let tab = store.get('tab', null);
-function show(id){ document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id)); if(id === 'play') setTimeout(resize, 0); }
+function show(id){ if(id === 'lib') document.getElementById('btnBack').textContent = '‹ Songs'; document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id)); if(id === 'play') setTimeout(resize, 0); }
 function trackFrom(t){
   if(!t || t.type !== 'track' || t.is_local || !t.uri) return null;
-  return {id:t.id, uri:t.uri, name:t.name, artists:(t.artists||[]).map(a=>a.name), duration:t.duration_ms, img: (t.album && t.album.images && t.album.images.length) ? t.album.images[t.album.images.length-1].url : ''};
+  return {id:t.id, uri:t.uri, name:t.name, explicit: !!t.explicit, artists:(t.artists||[]).map(a=>a.name), duration:t.duration_ms, img: (t.album && t.album.images && t.album.images.length) ? t.album.images[t.album.images.length-1].url : ''};
 }
 function addRecent(tr){ const r = store.get('recent', []).filter(x => x.id !== tr.id); r.unshift(tr); store.set('recent', r.slice(0, 30)); }
 let listTracks = [];
 function renderTracks(tracks, more){
+  if(isKid()) tracks = tracks.filter(t => !t.explicit);   // kid mode: clean songs only
   listTracks = tracks;
   const body = document.getElementById('libBody');
   const rows = tracks.map((t,i) => `<div class="row" data-tr="${i}">${t.img ? `<img src="${esc(t.img)}" alt="">` : '<div class="ph"></div>'}<div class="t"><b>${esc(t.name)}</b><span>${esc(t.artists.join(', '))}</span></div><div class="r">${fmtLen(t.duration)}</div></div>`).join('');
@@ -1181,6 +1192,8 @@ async function selectTab(name){
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('sel', b.dataset.tab === name));
   const body = document.getElementById('libBody');
   if(name === 'files'){ renderFiles(body); return; }
+  if(name === 'lessons'){ renderLessons(body); return; }
+  if(name === 'parent'){ renderParent(body); return; }
   if(!sp.tok || !sp.hasScopes()){
     body.innerHTML = `<div class="empty"><p>${sp.tok ? 'DrumSync now plays songs itself, so Spotify needs to give it a couple more permissions.' : 'Connect your Spotify Premium account to pick songs.'}</p><button class="primary" data-act="connect">Connect Spotify</button><p style="margin-top:18px"><button data-act="demo">Try the demo groove</button></p></div>`;
     return;
@@ -1240,7 +1253,11 @@ document.getElementById('libBody').addEventListener('click', e => {
   const back = e.target.closest('[data-tab-back]'); if(back){ selectTab(back.dataset.tabBack); return; }
   const more = e.target.closest('[data-more]'); if(more && pageState && pageState.next){ more.textContent = 'Loading…'; loadPaged(pageState.next, pageState.forTab, pageState.header); return; }
   const kb = e.target.closest('[data-kit]'); if(kb){ settings.kit = kb.dataset.kit; settings.kitChosen = true; saveSettings(); rebuildKit(); renderPads(); selectTab(tab && tab !== 'playlist' ? tab : 'recent'); return; }
-  const act = e.target.closest('[data-act]'); if(act){ if(act.dataset.act === 'connect') sp.login(); if(act.dataset.act === 'demo') openDemo(); if(act.dataset.act === 'addfile') document.getElementById('audioFile').click(); }
+  const exb = e.target.closest('[data-ex]'); if(exb){ openLesson(exb.dataset.ex); return; }
+  const pf = e.target.closest('[data-prof]'); if(pf){ settings.profile = pf.dataset.prof; saveSettings(); selectTab('lessons'); return; }
+  const dp = e.target.closest('[data-delprof]'); if(dp){ const id = dp.dataset.delprof, ps = profiles(), p = ps.find(x => x.id === id); if(p && confirm('Remove ' + p.name + ' and their progress?')){ store.set('profiles', ps.filter(x => x.id !== id)); store.del('prog.' + id); if(settings.profile === id){ settings.profile = 'me'; saveSettings(); } selectTab('parent'); } return; }
+  const act = e.target.closest('[data-act]'); if(act){ const A = act.dataset.act; if(A === 'connect') sp.login(); if(A === 'demo') openDemo(); if(A === 'addfile') document.getElementById('audioFile').click();
+    if(A === 'addprof') addProfile(); if(A === 'parent') selectTab('parent'); if(A === 'lessons') selectTab('lessons'); if(A === 'jam') selectTab(isKid() ? 'liked' : 'recent'); }
   const fb = e.target.closest('[data-file]'); if(fb){ if(fb.dataset.del){ delFile(fb.dataset.file); } else openFileSong(fb.dataset.file); return; }
 });
 document.getElementById('libBody').addEventListener('submit', e => { e.preventDefault(); const q = document.getElementById('sq').value.trim(); if(q) doSearch(q); });
@@ -1516,6 +1533,294 @@ function estimateDrift(pos){
   LS.covered = Math.max(LS.covered || 0, center);
   diag.warp = Math.round(d);
 }
+
+// ================= LESSONS: technique, rudiments and routines (original exercises, no Spotify) =================
+// Each exercise is one bar of 16th-note steps, repeated. Step = [step 0..15, voice, sticking 'R'/'L'/'', accent 1/0/-1(ghost)]
+const R_ = 'R', L_ = 'L';
+function bar(fn){ const out = []; for(let s=0;s<16;s++) fn(s, (v, st, ac) => out.push([s, v, st || '', ac || 0])); return out; }
+const EX = [
+  // ---- one limb at a time, then together (kid level 1) ----
+  {id:'b1', cat:'Basics', lvl:1, name:'Hi-Hat Quarters', tip:'Just the hi-hat, four even hits per bar. Count 1, 2, 3, 4.', bpm:65, max:130,
+   pat: bar((s,a) => { if(s%4===0) a('HH', R_); })},
+  {id:'b2', cat:'Basics', lvl:1, name:'All Together', tip:'Hi-hat on every count, kick on 1 and 3, snare on 2 and 4. Your first real beat!', bpm:60, max:130,
+   pat: bar((s,a) => { if(s%4===0) a('HH', R_); if(s===0||s===8) a('KK'); if(s===4||s===12) a('SN', L_); })},
+  {id:'k1', cat:'Basics', lvl:1, name:'Big Kick, Big Snare', tip:'Kick on 1 and 3, snare on 2 and 4. Count out loud: 1, 2, 3, 4.', bpm:70, max:130,
+   pat: bar((s,a) => { if(s===0||s===8) a('KK'); if(s===4||s===12) a('SN'); })},
+  {id:'k2', cat:'Basics', lvl:1, name:'Kick Echo', tip:'Two kicks, then a snare. Keep your heel relaxed.', bpm:70, max:130,
+   pat: bar((s,a) => { if(s===0||s===2||s===8||s===10) a('KK'); if(s===4||s===12) a('SN'); })},
+  {id:'k3', cat:'Basics', lvl:1, name:'Quarter-Note Snare', tip:'Four even snare hits per bar. Same height, same volume.', bpm:70, max:140,
+   pat: bar((s,a) => { if(s%4===0) a('SN', s%8===0 ? R_ : L_); })},
+  // ---- rudiments (snare, sticking shown on the notes) ----
+  {id:'r1', cat:'Rudiments', lvl:2, name:'Single Strokes (8ths)', tip:'R L R L. Both hands the same height and volume.', bpm:70, max:160,
+   pat: bar((s,a) => { if(s%2===0) a('SN', (s/2)%2 ? L_ : R_); })},
+  {id:'r2', cat:'Rudiments', lvl:3, name:'Single Strokes (16ths)', tip:'R L R L at double speed. Let the stick bounce; don’t squeeze.', bpm:60, max:140,
+   pat: bar((s,a) => a('SN', s%2 ? L_ : R_))},
+  {id:'r3', cat:'Rudiments', lvl:3, name:'Double Strokes', tip:'R R L L. Make the second hit of each pair as loud as the first.', bpm:55, max:130,
+   pat: bar((s,a) => a('SN', Math.floor(s/2)%2 ? L_ : R_))},
+  {id:'r4', cat:'Rudiments', lvl:3, name:'Paradiddle', tip:'R L R R  L R L L. Accent the first note of each group.', bpm:55, max:130,
+   pat: bar((s,a) => { const st = 'RLRRLRLL'[s%8]; a('SN', st, s%4===0 ? 1 : 0); })},
+  {id:'r5', cat:'Rudiments', lvl:4, name:'Accent Shift', tip:'Accent the first of every four. Accents loud, the rest soft.', bpm:60, max:140,
+   pat: bar((s,a) => a('SN', s%2 ? L_ : R_, s%4===0 ? 1 : -1))},
+  {id:'r6', cat:'Rudiments', lvl:5, name:'Ghost Note Groove', tip:'Backbeat snares loud, the in-between snares barely touched.', bpm:70, max:120,
+   pat: bar((s,a) => { if(s%2===0) a('HH', R_); if(s===4||s===12) a('SN', L_, 1); else if(s===7||s===9||s===15) a('SN', L_, -1); if(s===0||s===10) a('KK'); })},
+  // ---- grooves ----
+  {id:'g1', cat:'Grooves', lvl:2, name:'Rock Beat', tip:'Hi-hat 8ths, kick on 1 and 3, snare on 2 and 4. The beat behind half of rock music.', bpm:70, max:150,
+   pat: bar((s,a) => { if(s%2===0) a('HH', R_); if(s===0||s===8) a('KK'); if(s===4||s===12) a('SN', L_); })},
+  {id:'g2', cat:'Grooves', lvl:3, name:'Rock Beat, Busy Kick', tip:'Same beat with extra kicks on the "and" of 3. Keep the hats steady.', bpm:70, max:150,
+   pat: bar((s,a) => { if(s%2===0) a('HH', R_); if(s===0||s===8||s===10) a('KK'); if(s===4||s===12) a('SN', L_); })},
+  {id:'g3', cat:'Grooves', lvl:3, name:'Half-Time Groove', tip:'Snare only on beat 3. Heavy and slow, like a big chorus.', bpm:70, max:140,
+   pat: bar((s,a) => { if(s%2===0) a('HH', R_); if(s===0||s===6) a('KK'); if(s===8) a('SN', L_, 1); })},
+  {id:'g4', cat:'Grooves', lvl:4, name:'Ride Groove', tip:'Move your right hand to the ride. Same beat, bigger sound.', bpm:80, max:150,
+   pat: bar((s,a) => { if(s%2===0) a('RD', R_); if(s===0||s===8) a('KK'); if(s===4||s===12) a('SN', L_); })},
+  {id:'g5', cat:'Grooves', lvl:4, name:'16th Hi-Hats', tip:'Both hands on the hats (R L R L), right hand moves to snare on 2 and 4.', bpm:60, max:110,
+   pat: bar((s,a) => { if(s===4||s===12) a('SN', R_); else a('HH', s%2 ? L_ : R_); if(s===0||s===8||s===10) a('KK'); })},
+  {id:'g6', cat:'Grooves', lvl:5, name:'Crash on Every Beat', tip:'Quarter-note crashes with kicks underneath. Classic metal chorus.', bpm:80, max:160,
+   pat: bar((s,a) => { if(s%4===0) a('CR', R_); if(s%4===0||s===6||s===14) a('KK'); if(s===4||s===12) a('SN', L_); })},
+  // ---- fills ----
+  {id:'f0', cat:'Fills', lvl:2, name:'Fill and Back', tip:'One bar of beat, a tiny fill on the snare, then crash and right back into the beat. Coming back on time is the real skill.', bpm:65, max:130, bars2:true,
+   pat: bar((s,a) => { if(s%4===0) a('HH', R_); if(s===0||s===8) a('KK'); if(s===4||s===12) a('SN', L_); }),
+   pat2: bar((s,a) => { if(s<12){ if(s%4===0) a('HH', R_); if(s===0||s===8) a('KK'); if(s===4) a('SN', L_); } else if(s%2===0) a('SN', s===12 ? R_ : L_); })},
+  {id:'f1', cat:'Fills', lvl:3, name:'Snare Fill to Crash', tip:'One bar of beat, one bar with a snare fill on beats 3 and 4, then crash on 1.', bpm:70, max:140, bars2:true,
+   pat: bar((s,a) => { if(s%2===0) a('HH', R_); if(s===0||s===8) a('KK'); if(s===4||s===12) a('SN', L_); }),
+   pat2: bar((s,a) => { if(s<8){ if(s%2===0) a('HH', R_); if(s===0) a('KK'); if(s===4) a('SN', L_); } else if(s%2===0) a('SN', (s/2)%2 ? L_ : R_); })},
+  {id:'f2', cat:'Fills', lvl:3, name:'Down the Toms', tip:'Snare, high tom, mid tom, floor tom: two hits each, then crash on 1.', bpm:65, max:130, bars2:true,
+   pat: bar((s,a) => { if(s%2===0) a('HH', R_); if(s===0||s===8) a('KK'); if(s===4||s===12) a('SN', L_); }),
+   pat2: bar((s,a) => { if(s<8){ if(s%2===0) a('HH', R_); if(s===0) a('KK'); if(s===4) a('SN', L_); } else { const v = ['SN','SN','TH','TH','TM','TM','TL','TL'][s-8]; a(v, s%2 ? L_ : R_); } })},
+  {id:'f3', cat:'Fills', lvl:5, name:'16th Note Tom Run', tip:'A full bar of 16ths around the kit. Keep the speed even as you move.', bpm:60, max:120, bars2:true,
+   pat: bar((s,a) => { if(s%2===0) a('HH', R_); if(s===0||s===8) a('KK'); if(s===4||s===12) a('SN', L_); }),
+   pat2: bar((s,a) => a(['SN','TH','TM','TL'][Math.floor(s/4)], s%2 ? L_ : R_))},
+  {id:'f4', cat:'Fills', lvl:5, name:'Kick-Hand Triplet Feel', tip:'R L K, R L K... hands on the toms, kick fills the gap.', bpm:60, max:120, bars2:true,
+   pat: bar((s,a) => { if(s%2===0) a('HH', R_); if(s===0||s===8) a('KK'); if(s===4||s===12) a('SN', L_); }),
+   pat2: bar((s,a) => { const k = s%3; if(s===15){ a('KK'); return; } if(k===2) a('KK'); else a(s<6 ? 'TH' : s<12 ? 'TM' : 'TL', k ? L_ : R_); })},
+];
+const EX_BY = Object.fromEntries(EX.map(e => [e.id, e]));
+const EX_CATS = ['Basics','Rudiments','Grooves','Fills'];
+
+// ---- profiles and progress ----
+function profiles(){ let p = store.get('profiles', null); if(!p || !p.length){ p = [{id:'me', name:'Me', kid:false}]; store.set('profiles', p); } return p; }
+function curProfile(){ const ps = profiles(); return ps.find(p => p.id === settings.profile) || ps[0]; }
+function prog(pid){ return store.get('prog.' + (pid || curProfile().id), {ex:{}, days:{}, badges:[]}); }
+function saveProg(pr, pid){ store.set('prog.' + (pid || curProfile().id), pr); }
+function today(){ const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+function addPractice(ms){ if(ms <= 0) return; const pr = prog(); pr.days[today()] = (pr.days[today()] || 0) + ms; saveProg(pr); }
+function streak(pr){ let n = 0; const d = new Date(); for(;;){ const k = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); if((pr.days[k] || 0) >= 60000) n++; else if(n || k !== today()) break; d.setDate(d.getDate() - 1); if(n > 400) break; } return n; }
+function weekDays(pr){ const d = new Date(), dow = (d.getDay() + 6) % 7; let n = 0; for(let i=0;i<=dow;i++){ const k = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); if((pr.days[k] || 0) >= 60000) n++; d.setDate(d.getDate()-1); } return n; }
+function weekMin(pr){ let t = 0; const d = new Date(); for(let i=0;i<7;i++){ const k = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); t += pr.days[k] || 0; d.setDate(d.getDate()-1); } return Math.round(t / 60000); }
+function exState(pr, e){ return pr.ex[e.id] || {stars:0, bpm:e.bpm, plays:0, best:0}; }
+function level(pr){ // unlock the next level once most of the current one has 2+ stars
+  let lv = 1; for(let L=1; L<=5; L++){ const set = EX.filter(e => e.lvl === L); const good = set.filter(e => exState(pr, e).stars >= 2).length; if(good >= Math.ceil(set.length * 0.6)) lv = L + 1; else break; } return Math.min(lv, 5);
+}
+const BADGES = {
+  first:['🥁','First Lesson','Finished your first exercise'],
+  three:['⭐','Three Stars','Got 3 stars on an exercise'],
+  steady:['🎯','Steady Hands','Super even timing on a groove'],
+  speed:['⚡','Speed Demon','Played a rudiment at 120 BPM'],
+  dyn:['🔊','Loud & Soft','Nailed the accents'],
+  s3:['🔥','3-Day Streak','Practiced 3 days in a row'],
+  week:['🎯','Weekly Goal','Practiced 3 days in one week'],
+  s7:['🏆','7-Day Streak','Practiced a whole week straight'],
+  fills:['🌪️','Fill Master','3 stars on every fill you’ve unlocked'],
+};
+function award(pr, key){ if(pr.badges.includes(key)) return false; pr.badges.push(key); return true; }
+
+// ---- today's routine: a warm-up, a groove, a fill, then a song ----
+function routine(pr){
+  const lv = level(pr), pick = cat => {
+    const set = EX.filter(e => e.cat === cat && e.lvl <= lv);
+    if(!set.length) return null;
+    // the first one not mastered yet; otherwise the one played least lately
+    return set.find(e => exState(pr, e).stars < 3) || set.slice().sort((a,b) => exState(pr,a).plays - exState(pr,b).plays)[0];
+  };
+  if(isKid()){ const b = EX.filter(e => e.cat === 'Basics' && e.lvl <= lv), nb = b.filter(e => exState(pr, e).stars < 2);
+    const r = lv <= 1 ? (nb.length ? nb.slice(0, 2) : b.slice(-2)) : [pick('Grooves') || pick('Basics'), pick('Fills') || pick('Basics')];
+    return r.filter(Boolean).filter((e,i,a) => a.indexOf(e) === i); }
+  const warm = lv <= 1 ? pick('Basics') : pick('Rudiments') || pick('Basics');
+  return [warm, pick('Grooves') || pick('Basics'), pick('Fills') || pick('Basics')].filter(Boolean).filter((e,i,a) => a.indexOf(e) === i);
+}
+
+// ---- the lessons screen ----
+function renderLessons(body){
+  const ps = profiles(), me = curProfile(), pr = prog(), lv = level(pr), r = routine(pr);
+  const stars = n => '★'.repeat(n) + '<span style="opacity:.3">' + '★'.repeat(3-n) + '</span>';
+  const chip = p => `<button data-prof="${esc(p.id)}" class="${p.id === me.id ? 'primary' : ''}" style="margin:0 6px 6px 0">${p.kid ? '🧒 ' : ''}${esc(p.name)}</button>`;
+  const exBtn = e => { const s = exState(pr, e); return `<button data-ex="${e.id}"><b>${esc(e.name)}</b> <span style="float:right;color:#ffd23f">${stars(s.stars)}</span><br><small>${s.plays ? s.bpm + ' BPM next' : 'New'} · Level ${e.lvl}</small></button>`; };
+  const locked = e => `<button disabled style="opacity:.45"><b>🔒 ${esc(e.name)}</b><br><small>Unlocks at level ${e.lvl}</small></button>`;
+  body.innerHTML = `<div style="max-width:620px;margin:0 auto;padding:6px 4px">
+    <div style="display:flex;flex-wrap:wrap;align-items:center">${ps.map(chip).join('')}<button data-act="addprof" style="margin:0 6px 6px 0">+ Add drummer</button><button data-act="parent" style="margin:0 0 6px auto">📊 Progress</button></div>
+    <h2 style="margin:10px 0 2px">${me.kid ? 'Hey ' + esc(me.name) + '! 🥁' : 'Today’s practice'}</h2>
+    <p class="dim" style="margin:0 0 8px">Level ${lv} · ${me.kid ? `🎯 Weekly goal: ${Math.min(3, weekDays(pr))} of 3 days ${weekDays(pr) >= 3 ? '✅' : ''}` : `🔥 ${streak(pr)}-day streak`} · ${weekMin(pr)} min this week</p>
+    <div class="list">${r.map((e,i) => exBtn(e).replace('<b>', `<b>${i+1}. `)).join('')}
+      <button data-act="jam"><b>${r.length+1}. Jam a song 🎸</b><br><small>${me.kid ? 'Your reward! Pick any song.' : 'Use what you just practiced'}</small></button></div>
+    ${pr.badges.length ? `<p style="margin:14px 0 4px"><b>Badges</b></p><div>${pr.badges.map(k => BADGES[k] ? `<span title="${esc(BADGES[k][2])}" style="display:inline-block;margin:0 8px 6px 0;padding:6px 10px;border-radius:999px;background:#1c2230">${BADGES[k][0]} ${esc(BADGES[k][1])}</span>` : '').join('')}</div>` : ''}
+    ${EX_CATS.map(c => `<p style="margin:16px 0 4px"><b>${c}</b></p><div class="list">${EX.filter(e => e.cat === c).map(e => e.lvl <= lv ? exBtn(e) : locked(e)).join('')}</div>`).join('')}
+    <p class="dim" style="font-size:13px;margin-top:14px">Your kit can’t tell which hand hit, so follow the R / L on the notes. Everything else (timing, evenness, loud vs soft) is graded.</p>
+  </div>`;
+}
+function renderParent(body){
+  const ps = profiles();
+  const card = p => { const pr = prog(p.id), done = EX.filter(e => exState(pr, e).stars >= 2).length;
+    const stuck = EX.filter(e => { const s = exState(pr, e); return s.plays >= 3 && s.stars < 2; }).map(e => e.name);
+    const last = Object.keys(pr.days).sort().pop();
+    return `<div style="background:#151922;border:1px solid #262c3a;border-radius:14px;padding:12px 14px;margin:8px 0"><b>${p.kid ? '🧒 ' : ''}${esc(p.name)}</b> <span class="dim">· Level ${level(pr)}</span>
+      <div class="dim" style="margin-top:4px">${p.kid ? `🎯 ${weekDays(pr)}/3 days this week` : `🔥 ${streak(pr)}-day streak`} · ${weekMin(pr)} min this week · ${done}/${EX.length} exercises at 2★+ · last practiced ${last || 'never'}</div>
+      ${stuck.length ? `<div style="margin-top:4px">Stuck on: ${esc(stuck.join(', '))}</div>` : ''}
+      ${pr.badges.length ? `<div style="margin-top:4px">${pr.badges.map(k => BADGES[k] ? BADGES[k][0] : '').join(' ')}</div>` : ''}
+      ${ps.length > 1 && p.id !== 'me' ? `<div style="margin-top:6px"><button data-delprof="${esc(p.id)}">Remove ${esc(p.name)}</button></div>` : ''}</div>`; };
+  body.innerHTML = `<div style="max-width:620px;margin:0 auto;padding:6px 4px"><button data-act="lessons">‹ Lessons</button><h2 style="margin:10px 0 4px">Who\u2019s been practicing</h2>${ps.map(card).join('')}<p class="dim" style="font-size:13px">Tip for kids: set the throne and pads to their height, and keep headphone volume capped.</p></div>`;
+}
+function addProfile(){
+  const name = (prompt('Drummer’s name?') || '').trim().slice(0, 20); if(!name) return;
+  const kid = confirm('Is ' + name + ' a kid? (Kid mode: bigger rewards, explicit songs hidden)');
+  const ps = profiles(); const id = 'p' + Date.now().toString(36); ps.push({id, name, kid}); store.set('profiles', ps);
+  settings.profile = id; saveSettings(); selectTab('lessons');
+}
+function isKid(){ return !!curProfile().kid; }
+
+// ---- playing an exercise ----
+const LS2 = {ex:null, bpm:0, hits:[], t0:0, bars:0, endAt:0, timer:null};
+const lessonPlayer = {
+  async resume(){
+    clearInterval(LS2.timer);
+    let bi = 0; { const t0 = clock.countFrom; while(bi < G.beats.length && G.beats[bi].time < t0 - 1) bi++; }
+    LS2.timer = setInterval(() => {
+      if(clock.mode !== 'playing' || !audioCtx) return;
+      const t = chartTimeAt(performance.now());
+      while(bi < G.beats.length && G.beats[bi].time < t + 200){ const b = G.beats[bi++]; if(b.time < t - 20) continue; click(audioCtx.currentTime + Math.max(0, b.time - t) / 1000, b.bar); }
+      if(LS2.watch){ while(LS2.wi < G.notes.length && G.notes[LS2.wi].time < t + 150){ const n = G.notes[LS2.wi++]; if(n.time >= t - 20){ drumSound(n.voice, audioCtx.currentTime + Math.max(0, n.time - t)/1000, n.acc); setTimeout(() => { n.st = 1; }, Math.max(0, n.time - t)); } } }
+      if(t >= LS2.endAt) lessonEnded();
+    }, 30);
+  },
+  async pause(){ clearInterval(LS2.timer); }, async seek(){}, async getCurrentState(){ return null; }, async setVolume(){},
+};
+function buildLesson(e, bpm){
+  const q = 60000 / bpm, s16 = q / 4, reps = e.bars2 ? 4 : 8;   // about 8 bars
+  const notes = [], beats = [];
+  for(let b=0; b<reps; b++){
+    const bars = e.bars2 ? [e.pat, e.pat2] : [e.pat];
+    bars.forEach((pt, k) => { const base = (b * bars.length + k) * 16 * s16;
+      for(let [st, v, sk, ac] of pt){ if(e.bars2 && k === 0 && b > 0 && st === 0 && (v === 'HH' || v === 'RD')) v = 'CR';
+        notes.push({time: base + st * s16, voice: v, lane: KIT.laneOfVoice[v], st: 0, stick: sk, acc: ac}); } });
+  }
+  const total = reps * (e.bars2 ? 2 : 1) * 4;
+  for(let i=0;i<=total;i++) beats.push({time: i * q, bar: i % 4 === 0});
+  notes.sort((a,b) => a.time - b.time);
+  return {notes, beats, len: total * q};
+}
+function openLesson(id, watch){
+  const e = EX_BY[id]; if(!e) return;
+  ensureAudio(); stopSong();
+  const pr = prog(), st = exState(pr, e), bpm = st.bpm || e.bpm;
+  if(player.p !== lessonPlayer){ player.saved = player.p; player.p = lessonPlayer; }
+  const L = buildLesson(e, bpm);
+  LS2.ex = e; LS2.bpm = bpm; LS2.hits = []; LS2.endAt = L.len + 600; LS2.t0 = 0; LS2.watch = !!watch; LS2.wi = 0;
+  cur.track = {id:'lesson:' + e.id, uri:'', name:e.name, artists:['Lesson'], duration:L.len}; cur.token++;
+  show('play'); document.getElementById('btnBack').textContent = '‹ Lessons'; document.getElementById('pTitle').textContent = e.name; document.getElementById('pSub').textContent = bpm + ' BPM · ' + e.cat + ' · ' + curProfile().name;
+  G.notes = L.notes; G.beats = L.beats; G.sections = []; G.tempo0 = bpm; G.first = 0;
+  G.chart = {label: e.name, lesson: true, diff: 'lesson', count: L.notes.length};
+  G.songKey = 'lesson'; G.songOffset = 0; G.warp = [];
+  resetScore(); setChip('chipChart', 'Lesson', 'on');
+  clock.mode = 'ready'; clock.set(0, performance.now()); updateTransport();
+  if(watch){ hideCard(); startFrom(0); return; }
+  if(!settings.latCal){ showCard({title:'First: a quick timing check', text:'Every kit and speaker adds a little delay. Hit the snare along with the clicks so the grading is fair. About 10 seconds, only once.', buttons:[['Start timing check','calib','primary'],['Skip','calskip']]}); return; }
+  lessonIntro();
+}
+function lessonIntro(){ const e = LS2.ex, bpm = LS2.bpm;
+  showCard({title: e.name, text: e.tip + ([...e.pat, ...(e.pat2||[])].some(n => n[2]) ? ' Follow the R / L on the notes.' : '') + ([...e.pat, ...(e.pat2||[])].some(n => n[3]) ? ' Notes with a white ring are accents (hit harder); dim ones are ghost notes (barely touch).' : '') + ` ${bpm} BPM, with a count-in.`, buttons:[['▶ Start','start','bigplay primary'],['👀 Watch first','watch'],['‹ Lessons','back']]});
+}
+// simple synth drums for the "watch it first" demo
+function drumSound(v, when, acc){
+  const ac = audioCtx; if(!ac) return; const g = ac.createGain(); g.connect(ac.destination);
+  const lvl = (acc === 1 ? 1 : acc === -1 ? 0.3 : 0.7) * 0.6;
+  const noise = (dur, hp) => { const b = ac.createBuffer(1, Math.ceil(ac.sampleRate*dur), ac.sampleRate), d = b.getChannelData(0); for(let i=0;i<d.length;i++) d[i] = Math.random()*2-1; const s = ac.createBufferSource(); s.buffer = b; const f = ac.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = hp; s.connect(f); f.connect(g); s.start(when); };
+  const tone = (f0, f1, dur) => { const o = ac.createOscillator(); o.frequency.setValueAtTime(f0, when); o.frequency.exponentialRampToValueAtTime(f1, when + dur); o.connect(g); o.start(when); o.stop(when + dur); };
+  if(v === 'KK'){ tone(140, 45, 0.25); g.gain.setValueAtTime(lvl*1.4, when); g.gain.exponentialRampToValueAtTime(0.001, when + 0.25); }
+  else if(v === 'SN'){ noise(0.18, 1500); tone(220, 160, 0.08); g.gain.setValueAtTime(lvl, when); g.gain.exponentialRampToValueAtTime(0.001, when + 0.18); }
+  else if(v === 'HH'){ noise(0.05, 7000); g.gain.setValueAtTime(lvl*0.6, when); g.gain.exponentialRampToValueAtTime(0.001, when + 0.05); }
+  else if(v === 'RD'){ noise(0.35, 5000); tone(3200, 3000, 0.3); g.gain.setValueAtTime(lvl*0.4, when); g.gain.exponentialRampToValueAtTime(0.001, when + 0.35); }
+  else if(v === 'CR' || v === 'C2'){ noise(1.0, 4000); g.gain.setValueAtTime(lvl*0.7, when); g.gain.exponentialRampToValueAtTime(0.001, when + 1.0); }
+  else { const f = v === 'TH' ? 200 : v === 'TM' ? 150 : 105; tone(f*1.5, f, 0.3); g.gain.setValueAtTime(lvl*1.1, when); g.gain.exponentialRampToValueAtTime(0.001, when + 0.3); }
+}
+// timing calibration: hit the snare with the clicks; the average lean becomes the kit's latency
+const CAL = {on:false, taps:[], beats:[]};
+function startCalibration(){
+  ensureAudio(); CAL.on = true; CAL.taps = []; const q = 600, lead = 1200;
+  const p0 = performance.now(), a0 = audioCtx.currentTime;
+  CAL.beats = []; for(let i=0;i<12;i++){ CAL.beats.push(p0 + lead + i*q); click(a0 + (lead + i*q)/1000, i % 4 === 0); }
+  showCard({title:'Timing check', text:'Hit the snare right on each click (the first 4 are just to get the feel). This tunes the grading to your kit.', buttons:[]});
+  setTimeout(() => { CAL.on = false;
+    const ds = CAL.taps.filter(t => t > CAL.beats[3] + 300).map(t => { let b = CAL.beats[0]; for(const x of CAL.beats) if(Math.abs(x - t) < Math.abs(b - t)) b = x; return t - b; }).filter(d => Math.abs(d) < 250);
+    if(ds.length < 5){ showCard({title:'Didn\u2019t catch enough hits', text:'Make sure the kit is connected (the Kit chip at the top is green), then try again.', buttons:[['Try again','calib','primary'],['Skip','calskip']]}); return; }
+    ds.sort((a,b)=>a-b); const med = ds[ds.length >> 1];
+    settings.latency = Math.max(-50, Math.min(250, Math.round(med))); settings.latCal = true; saveSettings();
+    showCard({title:'Timing tuned ✓', text:`Your kit and speakers add about ${settings.latency} ms. Grading now accounts for it.`, buttons:[['▶ Start lesson','start','bigplay primary'],['👀 Watch first','watch']]});
+  }, lead + 12*q + 400);
+}
+function lessonHit(n, delta, vel){ if(G.chart && G.chart.lesson) LS2.hits.push({voice:n.voice, d:delta, vel: vel || 0, acc:n.acc || 0}); }
+function lessonEnded(){
+  clearInterval(LS2.timer);
+  if(clock.mode === 'ended') return;
+  clock.mode = 'ended'; updateTransport();
+  if(LS2.watch){ LS2.watch = false; openLesson(LS2.ex.id); showCard({title:'Your turn!', text:LS2.ex.tip, buttons:[['▶ Start','start','bigplay primary'],['👀 Watch again','watch'],['‹ Lessons','back']]}); return; }
+  const e = LS2.ex, H = LS2.hits, tot = G.notes.length, hit = H.length;
+  const acc = tot ? hit / tot : 0;
+  const ds = H.map(h => h.d), mean = ds.length ? ds.reduce((a,b)=>a+b,0)/ds.length : 0;
+  // timing spread with the worst 10% trimmed, so one flub doesn't sink the whole try
+  const dev = ds.map(d => Math.abs(d - mean)).sort((a,b)=>a-b), keep = dev.slice(0, Math.max(1, Math.ceil(dev.length * 0.9)));
+  const sd = ds.length ? Math.sqrt(keep.reduce((a,b)=>a+b*b,0)/keep.length) : 999;
+  // per-drum lean (who rushes or drags)
+  const per = {}; for(const h of H){ (per[h.voice] = per[h.voice] || []).push(h.d); }
+  let worst = null; for(const [v, a] of Object.entries(per)){ if(a.length < 6) continue; const m = a.reduce((x,y)=>x+y,0)/a.length; if(!worst || Math.abs(m) > Math.abs(worst.m)) worst = {v, m}; }
+  // dynamics: accents louder than normal notes, ghosts softer; normal notes even in volume
+  const vels = k => H.filter(h => h.acc === k && h.vel).map(h => h.vel), avg = a => a.length ? a.reduce((x,y)=>x+y,0)/a.length : 0;
+  const vA = avg(vels(1)), vN = avg(vels(0)), vG = avg(vels(-1));
+  const hasDyn = e.pat.some(n => n[3]) || (e.pat2 || []).some(n => n[3]);
+  const dynOK = !hasDyn || ((vA ? vA - Math.max(vN, vG) >= 15 : true) && (vG ? (vN || vA) - vG >= 15 : true));
+  const vn = vels(0), vSd = vn.length > 4 ? Math.sqrt(vn.reduce((a,b)=>a+(b-avg(vn))**2,0)/vn.length) : 0;
+  const T = isKid() ? {a2:0.75, s2:60, a3:0.88, s3:40} : {a2:0.8, s2:38, a3:0.92, s3:26};
+  let stars = 0;
+  if(acc >= 0.6) stars = 1;
+  if(acc >= T.a2 && sd <= T.s2) stars = 2;
+  if(acc >= T.a3 && sd <= T.s3 && dynOK) stars = 3;
+  // tips: the single most useful thing to fix
+  const name = v => ({KK:'kick',SN:'snare',HH:'hi-hat',RD:'ride',CR:'crash',TH:'high tom',TM:'mid tom',TL:'floor tom'})[v] || v;
+  let tip;
+  if(acc < 0.6) tip = 'Lots of misses. Slow it down and count out loud; speed comes later.';
+  else if(worst && Math.abs(worst.m) >= 18) tip = `Your ${name(worst.v)} is ${worst.m < 0 ? 'rushing (early)' : 'dragging (late)'} by about ${Math.round(Math.abs(worst.m))} ms. Lock it to the click.`;
+  else if(sd > 30) tip = 'Timing wobbles a bit. Try it again and listen hard to the click.';
+  else if(hasDyn && !dynOK) tip = 'Timing’s good! Now make the accents clearly louder and the ghost notes softer.';
+  else if(vSd > 18) tip = 'Timing’s good! Try to hit every normal note at the same volume.';
+  else tip = 'Clean and even. Nice!';
+  // progress: speed ladder + badges
+  const pr = prog(), s = exState(pr, e), was = s.bpm, newB = [];
+  s.plays++; s.stars = Math.max(s.stars, stars); s.best = Math.max(s.best || 0, Math.round(acc*100));
+  s.run3 = stars === 3 ? (s.run3 || 0) + 1 : 0;
+  if(s.run3 >= 2){ s.bpm = Math.min(e.max, s.bpm + 5); s.run3 = 0; }          // two 3-star runs in a row = speed up
+  else if(stars === 0) s.bpm = Math.max(Math.min(e.bpm, 55), s.bpm - 10);     // rough one = slow down
+  pr.ex[e.id] = s;
+  if(award(pr, 'first')) newB.push('first');
+  if(stars === 3 && award(pr, 'three')) newB.push('three');
+  if(e.cat === 'Grooves' && acc >= 0.9 && sd <= 18 && award(pr, 'steady')) newB.push('steady');
+  if(e.cat === 'Rudiments' && LS2.bpm >= 120 && stars >= 2 && award(pr, 'speed')) newB.push('speed');
+  if(hasDyn && dynOK && stars >= 2 && award(pr, 'dyn')) newB.push('dyn');
+  pr.days[today()] = (pr.days[today()] || 0) + Math.round(LS2.endAt);
+  if(isKid()){ if(weekDays(pr) >= 3 && award(pr, 'week')) newB.push('week'); }
+  else { const stk = streak(pr); if(stk >= 3 && award(pr, 's3')) newB.push('s3'); if(stk >= 7 && award(pr, 's7')) newB.push('s7'); }
+  const fills = EX.filter(x => x.cat === 'Fills' && x.lvl <= level(pr)); if(fills.length >= 2 && fills.every(x => exState(pr, x).stars === 3) && award(pr, 'fills')) newB.push('fills');
+  saveProg(pr);
+  if(stars === 3 || newB.length) confetti(isKid() ? 140 : 70);
+  const big = isKid() ? 'font-size:44px' : 'font-size:34px';
+  const starLine = `<div style="${big};color:#ffd23f;letter-spacing:6px;margin:4px 0">${'★'.repeat(stars)}<span style="opacity:.25">${'★'.repeat(3-stars)}</span></div>`;
+  const kidCheer = ['Awesome!','You rock!','Drum hero!','Sticks on fire!','Way to go!'][Math.floor(Math.random()*5)];
+  const lines = [
+    `${Math.round(acc*100)}% of notes hit` + (ds.length ? ` · timing spread ±${Math.round(sd)} ms` : ''),
+    tip,
+    s.bpm > was ? `⚡ Next time: ${s.bpm} BPM` : s.bpm < was ? `Next time a bit slower: ${s.bpm} BPM` : (stars === 3 && s.run3 === 1 ? 'One more 3-star run to speed up ⚡' : ''),
+    newB.length ? 'New badge: ' + newB.map(k => BADGES[k][0] + ' ' + BADGES[k][1]).join(', ') : '',
+  ].filter(Boolean);
+  showCard({title: stars === 3 ? (isKid() ? kidCheer : 'Nailed it') : stars ? (isKid() ? 'Nice job!' : 'Good work') : (isKid() ? 'Keep going!' : 'Keep at it'), html: starLine + lines.map(l => `<div style="margin:4px 0">${esc(l)}</div>`).join(''),
+    buttons:[['⟲ Again','lessonagain','primary'],['Next ›','lessonnext'],['‹ Lessons','back']]});
+}
+function nextInRoutine(){ const r = routine(prog()); const i = r.findIndex(e => e === LS2.ex); const nx = r[i+1] || r.find(e => e !== LS2.ex); if(nx) openLesson(nx.id); else { goBack(); } }
 
 // ================= 🥚 =================
 const EGG = {cowbell:false, seq:[], missRun:0, lastLars:0, titleTaps:[], said:{}};
@@ -1822,7 +2127,7 @@ function updateHud(){
 }
 function showCard(c){
   const el = document.getElementById('card');
-  el.innerHTML = `<div class="box"><h2>${esc(c.title)}</h2><p>${esc(c.text||'')}</p><div class="row2">${(c.buttons||[]).map(([label, a, cls]) => `<button class="${cls||''}" data-a="${a}">${esc(label)}</button>`).join('')}</div></div>`;
+  el.innerHTML = `<div class="box"><h2>${esc(c.title)}</h2>${c.html ? `<div style="margin:6px 0 12px">${c.html}</div>` : `<p>${esc(c.text||'')}</p>`}<div class="row2">${(c.buttons||[]).map(([label, a, cls]) => `<button class="${cls||''}" data-a="${a}">${esc(label)}</button>`).join('')}</div></div>`;
 }
 function hideCard(){ document.getElementById('card').innerHTML = ''; }
 document.getElementById('card').addEventListener('click', e => {
@@ -1834,6 +2139,11 @@ document.getElementById('card').addEventListener('click', e => {
   if(a === 'charts') openCharts();
   if(a === 'retry' && cur.track) openSong(cur.track);
   if(a === 'dismiss') hideCard();
+  if(a === 'lessonagain'){ openLesson(LS2.ex.id); if(settings.latCal) startFrom(0); }
+  if(a === 'lessonnext') nextInRoutine();
+  if(a === 'watch'){ openLesson(LS2.ex.id, true); }
+  if(a === 'calib') startCalibration();
+  if(a === 'calskip'){ settings.latCal = true; saveSettings(); lessonIntro(); }
   if(a === 'loadfilechart'){ hideCard(); document.getElementById('file').click(); }
   if(a === 'recadd'){ idb.get('user:' + cur.track.id).then(m => { if(m) applyUserChart(m); beginRecording(true); }); }
   if(a === 'recnew') beginRecording(false);
@@ -1846,6 +2156,7 @@ document.getElementById('card').addEventListener('click', e => {
   if(a === 'withsong'){ hideCard(); const from = P.a + syncOffset(); stopPractice(); hideCard(); clock.mode = 'paused'; clock.set(from, performance.now()); startFrom(from); }
 });
 function goBack(){
+  flushPlay();
   if(REC.on){ REC.on = false; REC.hits = []; document.getElementById('recBar').style.display = 'none'; }
   cur.preferLibrary = false;
   if(DR.on){ DR.on = false; document.getElementById('dragBar').style.display = 'none'; }
@@ -1853,6 +2164,7 @@ function goBack(){
   stopSong();
   if(player.p === demoPlayer){ player.p = player.saved || null; clearInterval(demoTimer); }
   if(player.p === filePlayer){ filePlayer.stop(); player.p = player.saved || null; }
+  if(player.p === lessonPlayer){ clearInterval(LS2.timer); LS2.watch = false; player.p = player.saved || null; hideCard(); show('lib'); selectTab('lessons'); return; }
   hideCard(); show('lib'); selectTab(tab && tab !== 'playlist' ? tab : 'recent');
 }
 function openCharts(){
