@@ -126,7 +126,7 @@ input[type=range]{flex:1}
     </div>
     <div id="dragBar" style="display:none;position:absolute;left:8px;right:8px;top:8px;background:rgba(21,25,34,.96);border:1px solid #ff9a3c;border-radius:14px;padding:10px 12px;z-index:6;align-items:center;gap:8px;flex-wrap:wrap">
       <div style="flex:1;min-width:180px"><b>Drag to sync</b><div class="dim" style="font-size:13px">Drag the notes up or down until they hit the line with the drums you hear.</div></div>
-      <button data-dn="-50">−50</button><button data-dn="-10">−10</button><b id="dragOff" style="min-width:70px;text-align:center"></b><button data-dn="10">+10</button><button data-dn="50">+50</button>
+      <button data-dn="-50">◀◀ Notes earlier</button><button data-dn="-10">◀ a hair</button><b id="dragOff" style="min-width:70px;text-align:center"></b><button data-dn="10">a hair ▶</button><button data-dn="50">Notes later ▶▶</button>
       <button id="dragDone" class="primary">Done</button>
     </div>
   </div>
@@ -143,7 +143,7 @@ input[type=range]{flex:1}
   </div>
 </section>
 
-<input type="file" id="file" accept=".sng,.chart,.mid,.midi,.json" hidden>
+<input type="file" id="file" accept=".sng,.chart,.mid,.midi" hidden>
 <input type="file" id="audioFile" accept="audio/*,.mp3,.m4a,.wav,.ogg,.flac" hidden>
 
 <!-- ============ SETTINGS ============ -->
@@ -162,7 +162,7 @@ input[type=range]{flex:1}
   <div class="field"><label>Global sync</label><input type="range" id="gsync" min="-500" max="500" step="10"><span id="gsyncV"></span></div>
   <div class="field"><label>Input delay</label><input type="range" id="lat" min="-100" max="200" step="5"><span id="latV"></span></div>
   <div class="field"><label>Auto-sync new songs</label><select id="autoSyncOpt"><option value="1">On: listen with the mic the first time</option><option value="0">Off</option></select></div>
-  <div class="field"><label>Fix drift with mic</label><select id="micWarp"><option value="first">On: first full play of each song</option><option value="always">Always listen</option><option value="off">Off</option></select></div>
+  <div class="field"><label>Fix drift with mic</label><select id="micWarp"><option value="always">Always listen (recommended)</option><option value="first">First full play of each song</option><option value="off">Off</option></select></div>
   <div class="field"><label>Sync readout</label><select id="dbg"><option value="0">Off</option><option value="1">On (shows timing numbers at the top)</option></select></div>
   <div class="field"><label>On-screen pads</label><select id="padsOpt"><option value="0">Hidden</option><option value="1">Shown (for testing)</option></select></div>
   <h3>My kit</h3>
@@ -190,7 +190,8 @@ input[type=range]{flex:1}
   <button id="tapPad" class="primary" style="width:100%;padding:30px 0;font-size:20px;margin:6px 0">Tap on the beat</button>
   <div class="note" id="tapMsg">0 / 8 taps</div>
   <h3>Or by hand</h3>
-  <div class="field" style="justify-content:center"><button data-o="-1000">−1 s</button><button data-o="-100">−100</button><button data-o="-10">−10</button><b id="offV" style="min-width:80px;text-align:center"></b><button data-o="10">+10</button><button data-o="100">+100</button><button data-o="1000">+1 s</button></div>
+  <div class="field" style="justify-content:center"><button data-o="-1000">◀◀◀ 1 sec</button><button data-o="-100">◀◀</button><button data-o="-10">◀</button><b id="offV" style="min-width:80px;text-align:center"></b><button data-o="10">▶</button><button data-o="100">▶▶</button><button data-o="1000">1 sec ▶▶▶</button></div>
+  <div class="dim" style="text-align:center;font-size:13px;margin-top:-4px">◀ notes come earlier · notes come later ▶</div>
   <div class="note">Notes/sections come before you hear them → +. After → −.</div>
   <div class="field"><button id="offReset">Reset to 0</button><button id="btnCharts">Different chart…</button><div class="spacer"></div><button class="primary" id="btnSyncClose">Done</button></div>
 </div></dialog>
@@ -316,18 +317,6 @@ const STRIKE_TIP = 'If the hi-hat acts oddly over USB, set HH Compatibility to E
 const GM_TIP = 'Uses the standard drum note numbers most kits send out of the box. If a pad lands in the wrong lane, tap Learn next to it and hit it.';
 const PRESETS = {
   strike:   Object.assign(makeKit('Alesis Strike Pro SE (4 toms, 3 crashes)', 4, 3, NOTEMAP.gm, STRIKE_TIP), {pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Tom 3','TM'],['T4','Tom 4 (floor)','TL'],['RD','Ride','RD'],['C1','Crash 1 (left)','CR'],['C2','Crash 2 (right of ride)','C2'],['C3','Crash 3 (far left)','CR']]}),
-  strikeKit:makeKit('Alesis Strike Kit / Strata (4 toms, 2 crashes)', 4, 2, NOTEMAP.gm, STRIKE_TIP),
-  nitro:    makeKit('Alesis Nitro / Nitro Max / Debut (3 toms, 1 crash)', 3, 1, NOTEMAP.gm, GM_TIP),
-  surge:    makeKit('Alesis Surge / Command / Crimson (4 toms, 2 crashes)', 4, 2, NOTEMAP.gm, GM_TIP),
-  td02:     makeKit('Roland TD-02 / TD-1 (3 toms, 1 crash)', 3, 1, NOTEMAP.roland, 'Roland default note map.'),
-  td07:     makeKit('Roland TD-07 / TD-17 / VAD103 / VAD306 (3 toms, 2 crashes)', 3, 2, NOTEMAP.roland, 'Roland default note map.'),
-  td27:     makeKit('Roland TD-27 / TD-50 / VAD507 / VAD706 (4 toms, 2 crashes)', 4, 2, NOTEMAP.roland, 'Roland default note map.'),
-  dtx4:     makeKit('Yamaha DTX402 / DTX432 / DTX452 (3 toms, 1 crash)', 3, 1, NOTEMAP.gm, GM_TIP),
-  dtx6:     makeKit('Yamaha DTX6 / DTX8 / DTX10 (3 toms, 2 crashes)', 3, 2, NOTEMAP.gm, GM_TIP),
-  simmons:  makeKit('Simmons Titan 50 / 70, SD600 (3 toms, 2 crashes)', 3, 2, NOTEMAP.gm, GM_TIP),
-  efnote:   makeKit('EFNOTE 3 / 5 / 7 (3 toms, 2 crashes)', 3, 2, NOTEMAP.gm, GM_TIP),
-  std5:     makeKit('Other kit: 5-piece (3 toms, 2 crashes)', 3, 2, NOTEMAP.gm, GM_TIP),
-  std6:     makeKit('Other kit: 6-piece (4 toms, 2 crashes)', 4, 2, NOTEMAP.gm, GM_TIP),
   rb4: { name:'Rock Band 4-lane view (any kit)',
     pads:[['KK','Kick','KK'],['SN','Snare','SN'],['HH','Hi-hat','HH'],['T1','Tom 1','TH'],['T2','Tom 2','TM'],['T3','Floor tom','TL'],['RD','Ride','RD'],['C1','Crash','CR'],['C2','Crash 2','C2']],
     lanes:['RBR','RBY','RBB','RBG'],
@@ -388,6 +377,8 @@ const DEFAULTS = {clientId:'5795437591f847c094cb6e06126d3776', diff:'expert', sp
 const settings = Object.assign({}, DEFAULTS, store.get('settings', {}));
 if(!settings.clientId) settings.clientId = DEFAULTS.clientId;
 delete settings.midiMap;
+if(!settings.migAlways){ if(settings.micWarp === 'first' || !settings.micWarp) settings.micWarp = 'always'; settings.migAlways = true; try { localStorage.setItem('ds.settings', JSON.stringify(settings)); } catch(e){} }
+settings.kitChosen = true;
 if(!settings.v4seen){ try { const o = JSON.parse(localStorage.getItem('ds.settings') || 'null'); if(o && o.migSnareLeft && settings.kitChosen === undefined) settings.kitChosen = true; } catch(e){} settings.v4seen = true; try { localStorage.setItem('ds.settings', JSON.stringify(settings)); } catch(e){} }
 if(!PRESETS[settings.kit]) settings.kit = 'strike';
 if(!settings.migSnareLeft){ for(const k of Object.keys(settings.laneOrders || {})){ const o = settings.laneOrders[k]; if(Array.isArray(o) && o.includes('SN')) settings.laneOrders[k] = ['SN'].concat(o.filter(x => x !== 'SN')); } settings.migSnareLeft = true; try { localStorage.setItem('ds.settings', JSON.stringify(settings)); } catch(e){} }
@@ -436,7 +427,9 @@ function warpAt(pos){
   if(pos <= W[0][0]) return W[0][1];
   for(let i=1;i<W.length;i++){ if(pos <= W[i][0]){ const [p0,d0] = W[i-1], [p1,d1] = W[i]; return d0 + (d1 - d0) * (pos - p0) / (p1 - p0); } }
   const n = W.length; if(n < 2) return W[n-1][1];
-  const [pa,da] = W[0], [pb,db] = W[n-1]; let slope = (db - da) / Math.max(1, pb - pa); slope = Math.max(-0.03, Math.min(0.03, slope));
+  // predict ahead from the recent trend (last ~40 s of anchors), not the whole song
+  const [pb,db] = W[n-1]; let k = n - 2; while(k > 0 && pb - W[k][0] < 12000) k--;
+  const [pa,da] = W[k]; let slope = (db - da) / Math.max(1, pb - pa); slope = Math.max(-0.03, Math.min(0.03, slope));
   return db + slope * (pos - pb);
 }
 
@@ -563,7 +556,8 @@ function httpRange(url){
 
 // ================= chart lookup =================
 function norm(s){ return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/\(.*?\)|\[.*?\]/g,' ').replace(/&/g,' and ').replace(/[^a-z0-9 ]+/g,' ').replace(/\s+/g,' ').trim(); }
-function cleanTitle(t){ return String(t||'').replace(/\s*[\(\[][^\)\]]*\b(remaster|remastered|version|edit|mono|stereo|mix|deluxe|bonus|radio|single|anniversary|expanded)\b[^\)\]]*[\)\]]/ig, '').replace(/\s+-\s+.*\b(remaster|remastered|live|version|edit|mono|stereo|mix|demo|deluxe|bonus|radio|single|acoustic|instrumental)\b.*$/i, '').replace(/\s*[\(\[](feat|ft|with)\.?[^\)\]]*[\)\]]/i, '').trim(); }
+function cleanTitle(t){ return String(t||'').replace(/[’‘]/g, "'").replace(/\s*[\(\[][^\)\]]*\b(remaster|remastered|version|edit|mono|stereo|mix|deluxe|bonus|radio|single|anniversary|expanded)\b[^\)\]]*[\)\]]/ig, '').replace(/\s+-\s+.*\b(remaster|remastered|live|version|edit|mono|stereo|mix|demo|deluxe|bonus|radio|single|acoustic|instrumental)\b.*$/i, '').replace(/\s*[\(\[](feat|ft|with)\.?[^\)\]]*[\)\]]/i, '').trim(); }
+function hardTitle(t){ return String(t||'').replace(/\s*[\(\[][^\)\]]*[\)\]]/g, '').replace(/\s+-\s+.*$/, '').replace(/&/g, 'and').replace(/['’]/g, '').trim(); }
 function sim(a, b){ a = norm(a); b = norm(b); if(!a || !b) return 0; if(a === b) return 1; const A = new Set(a.split(' ')), B = new Set(b.split(' ')); let i = 0; for(const x of A) if(B.has(x)) i++; return i / Math.max(A.size, B.size); }
 async function encoreSearch(query){
   const r = await fetch(ENCORE_API, {method:'POST', headers:{'Content-Type':'application/json'},
@@ -575,7 +569,7 @@ function rankCandidates(list, track){
   const title = cleanTitle(track.name), seen = new Set(), out = [];
   for(const c of list){
     if(!c || !c.md5 || seen.has(c.md5)) continue; seen.add(c.md5);
-    const ts = Math.max(sim(c.name, title), sim(c.name, track.name));
+    const ts = Math.max(sim(c.name, title), sim(c.name, track.name), sim(hardTitle(c.name), hardTitle(track.name)));
     const as = Math.max(0, ...track.artists.map(a => sim(c.artist, a)));
     const dl = c.song_length && track.duration ? Math.abs(c.song_length - track.duration) : null;
     const lp = dl === null ? 0.3 : Math.min(1.5, dl / 6000);  // strongly prefer the same-length version
@@ -758,15 +752,25 @@ async function findChart(track, my){
   if(cached){ try { applyChart(cached, cached.info); return true; } catch(e){ console.warn(e); } }
   let ranked = [];
   try {
-    let list = await encoreSearch(cleanTitle(track.name) + ' ' + (track.artists[0]||''));
-    ranked = rankCandidates(list, track);
-    if(!ranked.some(r=>r.good)){ list = await encoreSearch(cleanTitle(track.name)); ranked = rankCandidates(list, track); }
+    // try a few searches, loosest last, and keep everything found
+    const art = track.artists[0] || '', ht = hardTitle(track.name);
+    const queries = [cleanTitle(track.name) + ' ' + art, cleanTitle(track.name), ht + ' ' + art, ht, art];
+    const all = [], tried = new Set();
+    for(const q of queries){
+      const k = q.trim().toLowerCase(); if(!k || tried.has(k)) continue; tried.add(k);
+      all.push(...await encoreSearch(q));
+      ranked = rankCandidates(all, track);
+      if(ranked.some(r => r.good && (r.dl === null || r.dl <= 8000))) break;
+    }
   } catch(e){ if(my === cur.token) setChip('chipChart', 'Library unreachable', 'err'); return false; }
   if(my !== cur.token) return false;
   cur.candidates = ranked.slice(0, 10);
   const good = ranked.filter(r => r.good);
   const sameVer = good.filter(r => r.dl === null || r.dl <= 8000).sort((a, b) => (a.dl === null) - (b.dl === null)); // charts with a known, matching length first
-  if(!sameVer.length && good.length){ cur.versionCand = good[0]; return 'version'; }
+  if(!sameVer.length && good.length){
+    const near = good.filter(r => r.dl !== null && r.dl <= 25000).sort((a,b) => a.dl - b.dl);
+    if(near.length){ sameVer.push(near[0]); } else { cur.versionCand = good[0]; return 'version'; }
+  }
   for(const r of sameVer.slice(0, 3)){
     try {
       const cd = await loadEncoreChart(r.c);
@@ -895,7 +899,8 @@ function songEnded(){
   if(clock.mode === 'ended') return;
   clock.mode = 'ended'; stopPolling(); updateTransport();
   const tot = G.perfect + G.good + G.miss;
-  showCard({title:'Song complete', text: tot ? `Score ${G.score.toLocaleString()} · Accuracy ${Math.round((G.perfect + G.good*0.5)/tot*100)}% · Best streak ${G.maxCombo}` : 'Nice jam.', buttons:[['⟲ Play again','restart','primary'],['‹ Songs','back']]});
+  const accP = tot ? Math.round((G.perfect + G.good*0.5)/tot*100) : 0;
+  showCard({title: (tot >= 50 && eggEndTitle(accP)) || 'Song complete', text: tot ? `Score ${G.score.toLocaleString()} · Accuracy ${Math.round((G.perfect + G.good*0.5)/tot*100)}% · Best streak ${G.maxCombo}` : 'Nice jam.', buttons:[['⟲ Play again','restart','primary'],['‹ Songs','back']]});
 }
 function stopSong(){
   stopListening();
@@ -942,7 +947,7 @@ function padHit(padId, ts){
     if(ts - lastSnare < 700){ lastSnare = 0; togglePlay(); return; }
     lastSnare = ts; return;
   }
-  if(clock.mode !== 'playing' && clock.mode !== 'countin') return;
+  if(clock.mode !== 'playing' && clock.mode !== 'countin'){ eggCode(pad.voice, ts); return; }
   if(REC.on){ recordHit(pad.voice, ts); if(!REC.overdub) return; }
   const t = chartTimeAt(ts); if(t === null || !G.notes.length) return;
   const th = t - settings.latency * clock.rate;
@@ -960,7 +965,8 @@ function padHit(padId, ts){
   G.combo++; G.maxCombo = Math.max(G.maxCombo, G.combo);
   if(perfect) G.perfect++; else G.good++;
   G.score += (perfect ? 100 : 50) * Math.min(4, 1 + Math.floor(G.combo / 10));
-  G.popups.push({lane:n.voice === 'KK' ? -1 : n.lane, text: perfect ? 'PERFECT' : (th < n.time ? 'EARLY' : 'LATE'), color: perfect ? '#3ddc84' : '#ffd23f', at: performance.now()});
+  G.popups.push({lane:n.voice === 'KK' ? -1 : n.lane, text: perfect ? (EGG.cowbell ? (Math.random() < .5 ? 'COWBELL!' : 'MORE COWBELL') : 'PERFECT') : (th < n.time ? 'EARLY' : 'LATE'), color: perfect ? '#3ddc84' : '#ffd23f', at: performance.now()});
+  eggHit(pad);
   G.deltas.push(th - n.time); if(G.deltas.length > 32) G.deltas.shift();
   checkSync(); updateHud();
 }
@@ -992,11 +998,27 @@ function calibrate(voice, th){
 function sweepMisses(t){
   while(G.first < G.notes.length){
     const n = G.notes[G.first]; if(n.time >= t - GOOD_MS) break;
-    if(n.st === 0){ n.st = 4; G.miss++; G.combo = 0; G.popups.push({lane:n.voice === 'KK' ? -1 : n.lane, text:'MISS', color:'#ff4d5e', at:performance.now()}); updateHud(); }
+    if(n.st === 0){ n.st = 4; G.miss++; G.combo = 0; G.popups.push({lane:n.voice === 'KK' ? -1 : n.lane, text:'MISS', color:'#ff4d5e', at:performance.now()}); if(clock.mode === 'playing' && !P.on) eggMiss(); updateHud(); }
     G.first++;
   }
 }
 function checkSync(){
+  // When you're playing, your own hits are the best timing signal. If most of your recent hits are
+  // early or late by about the same amount, nudge the chart a little at this point in the song.
+  if(G.deltas.length >= 12){
+    const r = G.deltas.slice(-12), s2 = [...r].sort((a,b)=>a-b), med = (s2[5] + s2[6]) / 2;
+    const mad = [...r.map(x => Math.abs(x - med))].sort((a,b)=>a-b)[6];
+    if(Math.abs(med) >= 20 && mad <= 30 && clock.mode === 'playing'){
+      const pos = clock.at(performance.now());
+      if(pos !== null){
+        const W = (G.warp || []).filter(x => Math.abs(x[0] - pos) > 2000);
+        W.push([Math.round(pos), Math.round(warpAt(pos) + med * 0.6)]); W.sort((x,y) => x[0] - y[0]);
+        G.warp = W; store.set('warp.' + G.songKey, W); diag.hitNudge = Math.round(med * 0.6);
+      }
+      G.deltas = []; return hideSyncFix();
+    }
+  }
+  return hideSyncFix();
   if(G.deltas.length < 16) return hideSyncFix();
   const s = [...G.deltas].sort((a,b)=>a-b), med = s[s.length>>1];
   if(Math.abs(med) < 25) return hideSyncFix();
@@ -1163,7 +1185,7 @@ async function selectTab(name){
     body.innerHTML = `<div class="empty"><p>${sp.tok ? 'DrumSync now plays songs itself, so Spotify needs to give it a couple more permissions.' : 'Connect your Spotify Premium account to pick songs.'}</p><button class="primary" data-act="connect">Connect Spotify</button><p style="margin-top:18px"><button data-act="demo">Try the demo groove</button></p></div>`;
     return;
   }
-  if(!settings.kitChosen){
+  if(false){
     body.innerHTML = `<div class="empty" style="text-align:left;max-width:520px;margin:0 auto"><h2 style="margin:0 0 6px;color:var(--text)">Which drum kit do you have?</h2><p>Pick yours and your pads are set up automatically. You can change it later in ⚙ Settings.</p><div class="list">${Object.entries(PRESETS).map(([k,p]) => `<button data-kit="${k}">${esc(p.name)}</button>`).join('')}</div></div>`;
     return;
   }
@@ -1303,7 +1325,7 @@ async function openFileSong(id){
   else {
     G.notes = []; G.beats = []; G.sections = []; G.chart = null; G.songKey = 'usr:' + id; G.songOffset = 0; G.warp = []; resetScore(); updateTransport();
     setChip('chipChart', 'No chart', 'err');
-    showCard({title:'Now load the chart', text:'Pick the chart file for this song (the .json from Claude, or a .chart / .mid / .sng).', buttons:[['Load chart file','loadfilechart','primary'],['● Record your own chart','recnew'],['Jam without chart','start']]});
+    showCard({title:'Now load the chart', text:'Pick the chart file for this song (.mid, .chart or .sng).', buttons:[['Load chart file','loadfilechart','primary'],['● Record your own chart','recnew'],['Jam without chart','start']]});
   }
 }
 
@@ -1426,7 +1448,7 @@ function syncDone(res, note){
 const LS = {on:false, stream:null, an:null, iv:null, frames:[], lastEst:0, covered:0, misses:0, prev:null};
 function clearWarp(){ G.warp = []; store.del('warp.' + G.songKey); store.del('warpDone.' + G.songKey); }
 async function startListening(){
-  const mode = settings.micWarp || 'first';
+  const mode = settings.micWarp || 'always';
   if(mode === 'off' || LS.on) return;
   if(mode === 'first' && store.get('warpDone.' + G.songKey, false)) return;
   if(!G.notes.length || !navigator.mediaDevices) return;
@@ -1447,7 +1469,7 @@ async function startListening(){
     for(let i=1;i<200;i++){ mag[i] = Math.pow(10, db[i]/20); if(LS.prev){ const d = mag[i] - LS.prev[i]; if(d > 0){ if(i <= 4) lowF += d; else highF += d; } } }
     LS.prev = mag; LS.frames.push([pos, lowF, highF]);
     while(LS.frames.length && LS.frames[0][0] < pos - 16000) LS.frames.shift();
-    if(pos - LS.lastEst >= 4000 && LS.frames.length && pos - LS.frames[0][0] >= 10000){ LS.lastEst = pos; estimateDrift(pos); }
+    if(pos - LS.lastEst >= 3000 && LS.frames.length && pos - LS.frames[0][0] >= 10000){ LS.lastEst = pos; estimateDrift(pos); }
   }, 8);
 }
 function stopListening(){
@@ -1463,13 +1485,14 @@ function estimateDrift(pos){
   const pres = envs.map(e => { const p = new Float64Array(N+1), q = new Float64Array(N+1); for(let k=0;k<N;k++){ p[k+1] = p[k] + e[k]; q[k+1] = q[k] + e[k]*e[k]; } return [p, q]; });
   const center = pos - 6000;
   const base = syncOffset(), L0 = base + warpAt(center);
-  const lo = a - L0 - 900, hi = pos - L0 + 900;
+  const R = 350;
+  const lo = a - L0 - R - 550, hi = pos - L0 + R + 550;
   const near = G.notes.filter(n => n.time >= lo && n.time <= hi);
   const kick = near.filter(n => n.voice === 'KK').map(n => n.time), other = near.filter(n => n.voice !== 'KK').map(n => n.time);
   const scores = [];
   // search both the offset at the window centre and how fast it is drifting across the window
   for(let sl = -0.03; sl <= 0.0301; sl += 0.005){
-    for(let L = L0 - 350; L <= L0 + 350; L += STEP){
+    for(let L = L0 - R; L <= L0 + R; L += STEP){
       const toK = t => { const p = t + L; return Math.round((p + sl * (p - center) - a) / STEP); };
       const kk = [...new Set(kick.map(toK).filter(k => k >= 30 && k < N - 10))].sort((x,y)=>x-y);
       const ko = [...new Set(other.map(toK).filter(k => k >= 30 && k < N - 10))].sort((x,y)=>x-y);
@@ -1479,19 +1502,59 @@ function estimateDrift(pos){
       scores.push({L, sl, v: (s1 || 0) * 0.45 + (s2 || 0) * 0.55});
     }
   }
-  if(scores.length < 40) return;
+  if(scores.length < 40){ LS.fails = (LS.fails || 0) + 1; return; }
   const sorted = [...scores].sort((x,y) => y.v - x.v), best = sorted[0];
   const mean = scores.reduce((t,x)=>t+x.v,0)/scores.length, sd = Math.sqrt(scores.reduce((t,x)=>t+(x.v-mean)**2,0)/scores.length) || 1;
   const z = (best.v - mean) / sd;
-  if(z < 3 || best.v < 0.08) return;
+  if(z < 3 || best.v < 0.08){ LS.fails = (LS.fails || 0) + 1; return; }
   if(Math.abs(best.L - L0) > 250){ if(++LS.misses < 2) return; }   // a big jump has to be confirmed twice
-  LS.misses = 0;
+  LS.misses = 0; LS.fails = 0;
   const d = best.L - base;
   const W = (G.warp || []).filter(x => Math.abs(x[0] - center) > 3000);
   W.push([Math.round(center), Math.round(d)]); W.sort((x,y) => x[0] - y[0]);
   G.warp = W; store.set('warp.' + G.songKey, W); store.set('synced.' + G.songKey, true);
   LS.covered = Math.max(LS.covered || 0, center);
   diag.warp = Math.round(d);
+}
+
+// ================= 🥚 =================
+const EGG = {cowbell:false, seq:[], missRun:0, lastLars:0, titleTaps:[], said:{}};
+function confetti(n){
+  const st = document.getElementById('stage') || document.body;
+  for(let i=0;i<(n||60);i++){
+    const d = document.createElement('div'), c = ['#ff4d5e','#ffd23f','#3ddc84','#4da3ff','#c77dff','#ff9a3c'][i%6];
+    d.style.cssText = `position:absolute;top:-12px;left:${Math.random()*100}%;width:9px;height:14px;background:${c};border-radius:2px;z-index:9;pointer-events:none;transform:rotate(${Math.random()*360}deg)`;
+    st.appendChild(d);
+    const dx = (Math.random()-.5)*160, dur = 1600 + Math.random()*1400;
+    d.animate([{transform:`translate(0,0) rotate(0deg)`},{transform:`translate(${dx}px, ${st.clientHeight+40}px) rotate(${720*Math.random()}deg)`}], {duration:dur, easing:'cubic-bezier(.2,.6,.4,1)'}).onfinish = () => d.remove();
+  }
+}
+function eggSay(key, text, every){ const now = Date.now(); if(EGG.said[key] && now - EGG.said[key] < (every||60000)) return; EGG.said[key] = now; toast(text); }
+// secret kit code while stopped: kick, kick, crash, crash
+function eggCode(voice, ts){
+  EGG.seq.push([voice, ts]); EGG.seq = EGG.seq.filter(x => ts - x[1] < 3000).slice(-4);
+  const v = EGG.seq.map(x => x[0]).join(',');
+  if(/^KK,KK,(CR|C2),(CR|C2)$/.test(v)){ EGG.seq = []; EGG.cowbell = !EGG.cowbell; toast(EGG.cowbell ? '🐄🔔 MORE COWBELL mode unlocked' : 'Cowbell put away. For now.'); if(EGG.cowbell) confetti(40); }
+}
+function eggHit(pad){
+  const art = (cur.track && cur.track.artists || []).join(' ');
+  if(pad.voice === 'RD' && /metallica/i.test(art) && Date.now() - EGG.lastLars > 20000){
+    EGG.lastLars = Date.now();
+    G.popups.push({lane: KIT.laneOfVoice.RD, text:'LARS WOULD NEVER', color:'#ff9a3c', at: performance.now() + 400});
+  }
+  EGG.missRun = 0;
+  if(G.combo === 50) eggSay('c50', '50 in a row. Spotify’s lawyers are sweating. 😤');
+  if(G.combo === 100){ eggSay('c100', '100 STREAK. Section III.2 can’t hold you. 🤘'); confetti(80); }
+  if(G.combo === 250){ eggSay('c250', '250?! Somebody call Lars. Actually, don’t. He’ll sue.'); confetti(120); }
+}
+function eggMiss(){
+  if(++EGG.missRun === 10) eggSay('miss', 'Did Spotify’s legal team unplug your kit? 🔌', 45000);
+}
+function eggEndTitle(acc){
+  if(acc >= 95) { confetti(120); return 'Rock Band called. They’re nervous.'; }
+  if(acc >= 85) return 'Certified throne destroyer';
+  if(acc < 30) return 'Still better than the AI chart (3/10)';
+  return null;
 }
 
 // ================= record mode: your playing becomes the chart =================
@@ -1615,6 +1678,10 @@ async function deleteRecording(){
   toast('Your recording was deleted'); cur.preferLibrary = true; openSong(cur.track);
 }
 document.getElementById('btnRec').onclick = startRecording;
+document.getElementById('pTitle').addEventListener('click', () => {
+  const now = Date.now(); EGG.titleTaps = EGG.titleTaps.filter(t => now - t < 2000); EGG.titleTaps.push(now);
+  if(EGG.titleTaps.length >= 5){ EGG.titleTaps = []; confetti(100); toast('DrumSync: 0% profit, 100% yours. 🤘'); }
+});
 document.getElementById('recStop').onclick = stopRecording;
 
 // ================= drag to sync =================
@@ -1826,7 +1893,7 @@ function openSettings(){
   document.getElementById('countin').value = String(settings.countin);
   document.getElementById('dbg').value = settings.debug ? '1' : '0';
   document.getElementById('autoSyncOpt').value = settings.autoSync ? '1' : '0';
-  document.getElementById('micWarp').value = settings.micWarp || 'first';
+  document.getElementById('micWarp').value = settings.micWarp || 'always';
   labels(); renderMap(); document.getElementById('dlgSet').showModal();
 }
 function labels(){
@@ -1911,22 +1978,6 @@ document.getElementById('file').onchange = async e => {
       if(settings.autoSync && !cur.track.file) return autoSync();
       readyCard(); return;
     }
-  }
-  if(name.endsWith('.json')){
-    try {
-      const d = JSON.parse(new TextDecoder().decode(buf));
-      if(!d || !Array.isArray(d.notes) || !d.notes.length) throw new Error('no notes');
-      if(!cur.track || cur.track.id === 'demo'){ toast('Open the song first, then load the chart'); return; }
-      if(clock.mode === 'playing' || clock.mode === 'countin') await pauseSong();
-      const rec = {notes: d.notes, ai: true, name: d.title || f.name, at: Date.now()};
-      await idb.set('user:' + cur.track.id, rec);
-      store.set('synced.usr:' + cur.track.id, false); store.del && store.del('off2.usr:' + cur.track.id);
-      applyUserChart(rec); clock.mode = clock.mode === 'idle' ? 'ready' : clock.mode; clock.base = 0;
-      if(cur.track.file){ const m = await idb.get('filelist') || {}; if(m[cur.track.id]){ m[cur.track.id].chart = true; await idb.set('filelist', m); } }
-      if(settings.autoSync && !cur.track.file) return autoSync();
-      readyCard();
-    } catch(err){ console.warn(err); setChip('chipChart', 'Chart failed', 'err'); toast('That file is not a DrumSync chart'); }
-    return;
   }
   try {
     const cd = name.endsWith('.sng') ? await readSng(async (s, en) => buf.subarray(s, en)) : {bytes:buf, format: name.endsWith('.chart') ? 'chart' : 'mid', delay:0, mods:{}};
